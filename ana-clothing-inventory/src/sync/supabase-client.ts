@@ -4,7 +4,6 @@
 
 import type { InventoryEventDTO } from "./dto";
 import { getAuthToken } from "../auth/auth-service";
-import { logger } from "../lib/logger";
 
 export type SyncErrorType =
   | "NETWORK"
@@ -65,12 +64,16 @@ export class SupabaseClient {
 
   private headers(): Record<string, string> {
     const token = getAuthToken();
-    return {
+    const headers: Record<string, string> = {
       "Content-Type": "application/json",
       apikey: this.config.supabaseKey!,
-      Authorization: `Bearer ${token ?? ""}`,
       Prefer: "return=minimal",
     };
+    // Only send Authorization when we actually hold a session.
+    // `Bearer ` (empty) is rejected by PostgREST and hid the real cause
+    // behind a generic 401 while the UI still reported "Synced".
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return headers;
   }
 
   /**
@@ -247,59 +250,70 @@ export class SupabaseClient {
   }
 
   /**
+   * GET a whole table (optionally filtered), following PostgREST pagination.
+   *
+   * Throws on any HTTP or transport failure instead of returning [].
+   * That distinction matters enormously: an RLS-denied SELECT answers
+   * `200 []`, while a broken request answers 4xx/5xx. Returning [] for both
+   * made "cloud is empty" and "cloud call is broken" indistinguishable, so the
+   * sync engine happily reported success while merging nothing.
+   */
+  private async getCollection<T>(table: string, query: string): Promise<T[]> {
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 20; // hard stop: 20k rows — prevents an endless loop
+    const rows: T[] = [];
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const url = `${this.getTableEndpoint(table)}?${query}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`;
+      const response = await fetch(url, { method: "GET", headers: this.headers() });
+
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw new Error(
+          `GET ${table} failed: ${response.status} ${response.statusText}${body ? ` — ${body.slice(0, 300)}` : ""}`
+        );
+      }
+
+      const pageRows = (await response.json()) as T[];
+      if (!Array.isArray(pageRows)) {
+        throw new Error(`GET ${table} returned an unexpected payload (not an array)`);
+      }
+
+      rows.push(...pageRows);
+      if (pageRows.length < PAGE_SIZE) break; // last page
+    }
+
+    return rows;
+  }
+
+  /**
    * GET events from Supabase.
    */
   async getEvents(variantId?: string): Promise<InventoryEventDTO[]> {
-    try {
-      let url = `${this.getTableEndpoint("inventory_events")}?select=id,variant_id,type,quantity,reference,note,created_at,synced&order=created_at.asc`;
-      if (variantId) {
-        url += `&variant_id=eq.${variantId}`;
-      }
-
-      const response = await fetch(url, {
-        method: "GET",
-        headers: this.headers(),
-      });
-
-      if (!response.ok) {
-        logger.warn(`[Supabase] GET events failed: ${response.status}`);
-        return [];
-      }
-
-      return (await response.json()) as InventoryEventDTO[];
-    } catch (err) {
-      logger.warn("[Supabase] GET events error:", err);
-      return [];
+    let query = "select=id,variant_id,type,quantity,reference,note,created_at,synced&order=created_at.asc";
+    if (variantId) {
+      query += `&variant_id=eq.${encodeURIComponent(variantId)}`;
     }
+    return this.getCollection<InventoryEventDTO>("inventory_events", query);
   }
 
   /**
    * GET products from Supabase.
    */
   async getProducts(): Promise<import("./dto").ProductDTO[]> {
-    try {
-      const url = `${this.getTableEndpoint("products")}?select=id,name,category_id,description,created_at&order=created_at.asc`;
-      const response = await fetch(url, { method: "GET", headers: this.headers() });
-      if (!response.ok) return [];
-      return (await response.json()) as import("./dto").ProductDTO[];
-    } catch (err) {
-      logger.warn("[Supabase] GET products error:", err);
-      return [];
-    }
+    return this.getCollection<import("./dto").ProductDTO>(
+      "products",
+      "select=id,name,category_id,description,created_at&order=created_at.asc"
+    );
   }
 
   /**
    * GET variants from Supabase.
    */
   async getVariants(): Promise<import("./dto").VariantDTO[]> {
-    try {
-      const url = `${this.getTableEndpoint("variants")}?select=id,product_id,size,color,sku,barcode`;
-      const response = await fetch(url, { method: "GET", headers: this.headers() });
-      if (!response.ok) return [];
-      return (await response.json()) as import("./dto").VariantDTO[];
-    } catch (err) {
-      logger.warn("[Supabase] GET variants error:", err);
-      return [];
-    }
+    return this.getCollection<import("./dto").VariantDTO>(
+      "variants",
+      "select=id,product_id,size,color,sku,barcode&order=id.asc"
+    );
   }
 }

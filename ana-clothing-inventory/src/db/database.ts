@@ -78,34 +78,143 @@ export async function hydrateDatabase(
 }
 
 /**
+ * Result of a cloud merge — how many rows were actually written.
+ * `changed === 0` means the pull brought nothing new, so the UI can skip a
+ * reload (and the ledger/analytics pages don't flash their skeletons).
+ */
+export interface MergeResult {
+  changed: number;
+  products: number;
+  variants: number;
+  events: number;
+}
+
+/**
+ * IDs of products/variants that still have an outbound write waiting in the
+ * queue. Those rows must NOT be overwritten by the cloud copy, otherwise a
+ * pending local edit/delete is silently reverted.
+ */
+function collectPendingEntityIds(items: SyncQueueItem[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    // An EVENT payload's `id` is an event id, never a product/variant id.
+    if (item.type === "EVENT") continue;
+
+    const payload = item.payload as unknown;
+    if (typeof payload === "string" && payload) {
+      ids.add(payload);
+      continue;
+    }
+    if (payload && typeof payload === "object") {
+      const id = (payload as { id?: unknown }).id;
+      if (typeof id === "string" && id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function sameProduct(a: Product, b: Product): boolean {
+  return (
+    a.name === b.name &&
+    (a.category_id ?? null) === (b.category_id ?? null) &&
+    (a.description ?? null) === (b.description ?? null)
+  );
+}
+
+function sameVariant(a: Variant, b: Variant): boolean {
+  return (
+    a.product_id === b.product_id &&
+    (a.size ?? null) === (b.size ?? null) &&
+    (a.color ?? null) === (b.color ?? null) &&
+    (a.sku ?? null) === (b.sku ?? null) &&
+    (a.barcode ?? null) === (b.barcode ?? null)
+  );
+}
+
+/**
  * Merge remote data from Supabase into the local database using upsert (bulkPut).
  * This is safe to call at any time — it will NOT wipe local data.
  * Records from the cloud are marked synced=true.
- * Locally-pending (unsynced) records are NOT overwritten for products/variants
- * because their version in the sync_queue is the authoritative outbound write.
- * Events are append-only and safe to upsert by ID.
+ *
+ * Two rules keep this from fighting the outbound queue:
+ *  1. A product/variant with a PENDING queue item is left alone (the local
+ *     version is the authoritative write that is about to be pushed).
+ *  2. Everything else takes the cloud version — including rows whose `synced`
+ *     flag was left false by a permanently failed push. Without rule 2 those
+ *     rows were frozen forever and never received remote edits again.
+ *
+ * Only rows that are new or genuinely different are written, so a pull that
+ * brings no news costs no IndexedDB writes.
  */
 export async function mergeFromCloud(
   products: Product[],
   variants: Variant[],
   events: InventoryEvent[]
-): Promise<void> {
-  await db.transaction("rw", db.products, db.variants, db.inventory_events, async () => {
-    // For products and variants: only upsert records that don't exist locally
-    // OR that are already synced (i.e. the cloud version is authoritative).
-    // This prevents overwriting locally-pending changes with stale cloud data.
-    const localProductIds = new Set((await db.products.toArray()).filter(p => !p.synced).map(p => p.id));
-    const localVariantIds = new Set((await db.variants.toArray()).filter(v => !v.synced).map(v => v.id));
+): Promise<MergeResult> {
+  return db.transaction(
+    "rw",
+    db.products,
+    db.variants,
+    db.inventory_events,
+    db.sync_queue,
+    async () => {
+      const pendingIds = collectPendingEntityIds(
+        await db.sync_queue.where("status").equals("PENDING").toArray()
+      );
 
-    const safeProducts = products.filter(p => !localProductIds.has(p.id));
-    const safeVariants = variants.filter(v => !localVariantIds.has(v.id));
+      const localProducts = new Map(
+        (await db.products.toArray()).map((p) => [p.id, p] as const)
+      );
+      const localVariants = new Map(
+        (await db.variants.toArray()).map((v) => [v.id, v] as const)
+      );
 
-    if (safeProducts.length > 0) await db.products.bulkPut(safeProducts);
-    if (safeVariants.length > 0) await db.variants.bulkPut(safeVariants);
+      const productsToWrite = products.filter((p) => {
+        if (pendingIds.has(p.id)) return false;
+        const local = localProducts.get(p.id);
+        if (!local) return true;
+        // Rewrite when the content differs, or when a stale synced:false flag
+        // needs clearing because the row is confirmed to exist in the cloud.
+        return !sameProduct(local, p) || local.synced === false;
+      });
 
-    // Events are append-only — always safe to upsert by ID
-    if (events.length > 0) await db.inventory_events.bulkPut(events);
-  });
+      const variantsToWrite = variants.filter((v) => {
+        if (pendingIds.has(v.id)) return false;
+        const local = localVariants.get(v.id);
+        if (!local) return true;
+        return !sameVariant(local, v) || local.synced === false;
+      });
+
+      // Events are append-only and immutable: only insert the ones we don't
+      // have yet. (Previously every pull rewrote the entire event log.)
+      const existingEvents = await db.inventory_events.bulkGet(
+        events.map((e) => e.id)
+      );
+      const eventsToWrite = events.filter((_, i) => !existingEvents[i]);
+
+      // An event that exists in the cloud is proof that its upload succeeded,
+      // so clear a stale local `synced: false` flag (e.g. the app was closed
+      // between the successful POST and markSynced). No row content changes,
+      // so this does not trigger a UI reload.
+      const staleFlags = existingEvents
+        .filter((e): e is NonNullable<typeof e> => !!e && e.synced === false)
+        .map((e) => e.id);
+
+      if (productsToWrite.length > 0) await db.products.bulkPut(productsToWrite);
+      if (variantsToWrite.length > 0) await db.variants.bulkPut(variantsToWrite);
+      if (eventsToWrite.length > 0) await db.inventory_events.bulkPut(eventsToWrite);
+      for (const id of staleFlags) {
+        await db.inventory_events.update(id, { synced: true });
+      }
+
+      return {
+        products: productsToWrite.length,
+        variants: variantsToWrite.length,
+        events: eventsToWrite.length,
+        changed: productsToWrite.length + variantsToWrite.length + eventsToWrite.length,
+      };
+    }
+  );
 }
 
 export async function appendEvent(

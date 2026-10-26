@@ -29,9 +29,22 @@ export async function getProductById(id: string): Promise<Product | undefined> {
 
 /**
  * Get all variants, sorted by SKU.
+ *
+ * Reads with `toArray()` instead of `orderBy("sku")`: an IndexedDB index does
+ * not contain records that lack the indexed key, so `orderBy("sku")` silently
+ * dropped every SKU-less variant (they exist — SKU is optional). That made
+ * those variants invisible in the Ledger, Sales and Stock-In pickers.
+ * Sorting in memory keeps the previous order for rows that do have a SKU.
  */
 export async function getAllVariants(): Promise<Variant[]> {
-  return db.variants.orderBy("sku").toArray();
+  const variants = await db.variants.toArray();
+  return variants.sort((a, b) => {
+    const sa = a.sku ?? "";
+    const sb = b.sku ?? "";
+    if (sa < sb) return -1;
+    if (sa > sb) return 1;
+    return 0;
+  });
 }
 
 /**

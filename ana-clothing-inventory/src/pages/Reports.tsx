@@ -1,5 +1,5 @@
 // Reports — structured business reports using shadcn Card + badges
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   generateInventoryReport,
   generateSalesReport,
@@ -8,6 +8,7 @@ import {
   type SalesReport,
   type BusinessOverview,
 } from "../engine/report-engine"
+import { onSyncPulled } from "../sync/sync-events"
 import Card from "../ui/components/Card"
 import StatCard from "../ui/components/StatCard"
 import { Button } from "@/components/ui/button"
@@ -30,6 +31,36 @@ export default function Reports() {
       setLoading(false)
     })
   }, [])
+
+  // Track the visible tab so a remote refresh reloads the right report.
+  const tabRef = useRef<ReportTab>("overview")
+  useEffect(() => {
+    tabRef.current = tab
+  }, [tab])
+
+  // Remote changes arrived from another device → silently regenerate the
+  // visible report (no skeleton, no tab switch).
+  useEffect(
+    () =>
+      onSyncPulled(() => {
+        void (async () => {
+          try {
+            if (tabRef.current === "inventory") {
+              setInventory(await generateInventoryReport())
+            } else if (tabRef.current === "sales") {
+              const end = new Date().toISOString().slice(0, 10)
+              const start = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)
+              setSales(await generateSalesReport(start, end))
+            } else {
+              setOverview(await generateBusinessOverview())
+            }
+          } catch {
+            // A failed refresh must never break the report that is on screen.
+          }
+        })()
+      }),
+    []
+  )
 
   async function loadInventory() {
     setLoading(true)

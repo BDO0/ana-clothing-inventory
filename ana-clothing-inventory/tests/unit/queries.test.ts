@@ -87,6 +87,20 @@ describe("queries — getAllVariants", () => {
     expect(variants[0].sku).toBe("A-S");
     expect(variants[1].sku).toBe("Z-L");
   });
+
+  it("should include variants that have no SKU (index-based order used to drop them)", async () => {
+    const productId = await createProduct({ name: "Parent" });
+    await createVariant({ product_id: productId, size: "L", sku: "SKU-L" });
+    await createVariant({ product_id: productId, size: "S" }); // no sku at all
+    await createVariant({ product_id: productId, size: "M", sku: "" }); // empty sku
+
+    const variants = await getAllVariants();
+
+    expect(variants).toHaveLength(3);
+    expect(variants.map((v) => v.size).sort()).toEqual(["L", "M", "S"]);
+    // Rows with a SKU still come last, in SKU order
+    expect(variants[variants.length - 1].sku).toBe("SKU-L");
+  });
 });
 
 describe("queries — getVariantsByProduct", () => {

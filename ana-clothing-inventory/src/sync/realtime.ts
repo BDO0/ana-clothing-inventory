@@ -3,6 +3,15 @@
 // When any remote change is detected, triggers a pullFromCloud() so the
 // other device's UI updates within ~200ms instead of waiting 30 seconds.
 //
+// IMPORTANT (why this file is auth-aware):
+// Every table is guarded by `auth.role() = 'authenticated'`. A channel joined
+// *before* login connects as `anon`, so Realtime evaluates RLS as an anonymous
+// user and never delivers a single postgres_changes event — while still
+// reporting SUBSCRIBED. The app used to start the channel at module load, long
+// before the user signed in, and never re-joined afterwards. The channel is
+// therefore joined only once a session exists, and re-joined whenever the
+// session/token changes so the server-side claims are current.
+//
 // Free tier limits: 200 concurrent connections, unlimited messages.
 // This module is safe to call even if Supabase is not configured.
 
@@ -11,9 +20,17 @@ import { syncEngine } from "./sync-engine";
 import { logger } from "../lib/logger";
 
 type RealtimeChannel = ReturnType<NonNullable<typeof supabase>["channel"]>;
+type AuthSubscription = { unsubscribe: () => void };
 
 let realtimeChannel: RealtimeChannel | null = null;
+let authSubscription: AuthSubscription | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryAttempt = 0;
+let connecting = false;
+let active = false;
+
+const MAX_RETRY_DELAY_MS = 30_000;
 
 /**
  * Debounced handler for remote changes.
@@ -30,16 +47,143 @@ function handleRemoteChange(): void {
   }, 250);
 }
 
+/** Drop the current channel. Cleared first so late callbacks are ignored. */
+function teardownChannel(): void {
+  const channel = realtimeChannel;
+  realtimeChannel = null;
+  if (channel && supabase) {
+    supabase.removeChannel(channel);
+  }
+}
+
+function scheduleReconnect(reason: string): void {
+  if (!active || retryTimer) return;
+  const delay = Math.min(1000 * 2 ** retryAttempt, MAX_RETRY_DELAY_MS);
+  retryAttempt += 1;
+  logger.warn(`[Realtime] ${reason} — retrying in ${Math.round(delay / 1000)}s`);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    void connectChannel();
+  }, delay);
+}
+
+/**
+ * Join the realtime channel — only possible once we hold a session.
+ * Joining with the user's JWT is what makes Realtime apply RLS as
+ * `authenticated` instead of `anon`.
+ */
+async function connectChannel(): Promise<void> {
+  if (!supabase || !active || connecting) return;
+  if (realtimeChannel) return; // already connected
+
+  connecting = true;
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      logger.log("[Realtime] No session yet — waiting for sign-in before subscribing");
+      return;
+    }
+
+    teardownChannel();
+
+    // Topic is per-user: re-joining after a logout/login must not collide with
+    // the previous channel name.
+    const channel = supabase.channel(`inventory-changes-${data.session.user.id}`);
+    realtimeChannel = channel; // assign before subscribe → status callback can match it
+
+    channel
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        handleRemoteChange
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "variants" },
+        handleRemoteChange
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "inventory_events" },
+        handleRemoteChange
+      )
+      .subscribe((status) => {
+        // Ignore callbacks from a channel we already replaced or stopped.
+        if (realtimeChannel !== channel) return;
+
+        if (status === "SUBSCRIBED") {
+          retryAttempt = 0;
+          logger.log("[Realtime] ✅ Connected — instant sync active");
+          // Catch up on anything that happened while we were not subscribed.
+          void syncEngine.pullFromCloud();
+        } else if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          logger.warn(`[Realtime] ⚠️ Connection issue: ${status}`);
+          teardownChannel();
+          scheduleReconnect(status);
+        } else {
+          logger.log(`[Realtime] Status: ${status}`);
+        }
+      });
+  } catch (err) {
+    logger.warn("[Realtime] Failed to connect:", err);
+    teardownChannel();
+    scheduleReconnect("connect failed");
+  } finally {
+    connecting = false;
+  }
+}
+
+function handleAuthStateChange(event: string): void {
+  if (!active) return;
+
+  if (event === "SIGNED_OUT") {
+    // Stop listening: an anonymous socket can never receive RLS-protected rows.
+    teardownChannel();
+    retryAttempt = 0;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    logger.log("[Realtime] Signed out — channel closed");
+    return;
+  }
+
+  if (event === "SIGNED_IN") {
+    // New session: re-join with fresh claims, then catch up on data.
+    teardownChannel();
+    void connectChannel();
+    void syncEngine.bootstrapForSession();
+    return;
+  }
+
+  if (event === "TOKEN_REFRESHED") {
+    // Re-join so the socket carries the new token (and its claims).
+    teardownChannel();
+    void connectChannel();
+    return;
+  }
+
+  if (event === "INITIAL_SESSION" || event === "USER_UPDATED") {
+    void connectChannel();
+    if (event === "INITIAL_SESSION") void syncEngine.bootstrapForSession();
+  }
+}
+
 /**
  * Start listening for real-time changes from Supabase.
  * Call once at app startup after Supabase is configured.
  *
- * Requires the tables to be added to the supabase_realtime publication.
- * Run this SQL in Supabase once if you haven't already:
+ * The channel is NOT joined here — it is joined by connectChannel() as soon as
+ * a session exists, and re-joined on sign-in / token refresh (see
+ * handleAuthStateChange). Joining before login would subscribe as `anon` and
+ * silently receive nothing because of RLS.
  *
- *   ALTER PUBLICATION supabase_realtime ADD TABLE public.products;
- *   ALTER PUBLICATION supabase_realtime ADD TABLE public.variants;
- *   ALTER PUBLICATION supabase_realtime ADD TABLE public.inventory_events;
+ * Requires the tables to be part of the supabase_realtime publication —
+ * see `supabase_realtime_publication.sql` at the repo root.
  */
 export function startRealtimeSync(): void {
   if (!supabase) {
@@ -47,51 +191,43 @@ export function startRealtimeSync(): void {
     return;
   }
 
-  if (realtimeChannel) {
+  if (active) {
     logger.log("[Realtime] Already running");
     return;
   }
 
-  realtimeChannel = supabase
-    .channel("inventory-changes")
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "products" },
-      handleRemoteChange
-    )
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "variants" },
-      handleRemoteChange
-    )
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "inventory_events" },
-      handleRemoteChange
-    )
-    .subscribe((status) => {
-      if (status === "SUBSCRIBED") {
-        logger.log("[Realtime] ✅ Connected — instant sync active");
-      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        logger.warn(`[Realtime] ⚠️ Connection issue: ${status} — falling back to 30s polling`);
-      } else {
-        logger.log(`[Realtime] Status: ${status}`);
-      }
-    });
+  active = true;
+  retryAttempt = 0;
+
+  const { data } = supabase.auth.onAuthStateChange((event) =>
+    handleAuthStateChange(event)
+  );
+  authSubscription = data.subscription;
+
+  // If a session was already restored from storage, connect now; otherwise the
+  // INITIAL_SESSION / SIGNED_IN callbacks above do it right after login.
+  void connectChannel();
 }
 
 /**
- * Stop the realtime subscription.
- * Called automatically if the app is torn down.
+ * Stop the realtime subscription and the auth listener.
  */
 export function stopRealtimeSync(): void {
-  if (realtimeChannel && supabase) {
-    supabase.removeChannel(realtimeChannel);
-    realtimeChannel = null;
-    logger.log("[Realtime] Stopped");
+  active = false;
+
+  authSubscription?.unsubscribe();
+  authSubscription = null;
+
+  teardownChannel();
+
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
   }
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
   }
+
+  logger.log("[Realtime] Stopped");
 }

@@ -35,7 +35,10 @@ describe("History page", () => {
     render(<History />);
 
     await waitFor(() => {
-      expect(screen.getByText("Select a product and variant")).toBeInTheDocument();
+      // History.tsx never renders "Select a product and variant" — its empty
+      // state is this line. (This assertion could never pass; the file only
+      // started running once the `@` alias was added to vitest.config.ts.)
+      expect(screen.getByText(/No events match your criteria/i)).toBeInTheDocument();
     });
   });
 });

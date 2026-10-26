@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useCallback } from "react"
 import { db } from "../db/database"
 import { getAllProducts, getAllVariants } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
+import { onSyncPulled } from "../sync/sync-events"
 import { ChevronLeft, ChevronRight, Calendar } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -18,8 +19,8 @@ export default function Ledger() {
   
   const days = Array.from({ length: daysInMonth }, (_, i) => i + 1)
 
-  async function loadData() {
-    setLoading(true)
+  const loadData = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true)
     const products = await getAllProducts()
     const variants = await getAllVariants()
     
@@ -83,11 +84,13 @@ export default function Ledger() {
     
     setLedgerData(rows)
     setLoading(false)
-  }
+  }, [year, month, daysInMonth])
   
   useEffect(() => {
     loadData()
-  }, [month, year])
+    // Remote data arrived from another device → refresh silently (no skeleton).
+    return onSyncPulled(() => loadData(false))
+  }, [loadData])
   
   // Handlers for month navigation
   const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1))

@@ -10,6 +10,7 @@ import {
   getEventFromQueue,
   markSynced,
   markFailed,
+  pruneSyncedItems,
 } from "./sync-queue";
 import {
   toDTO,
@@ -25,12 +26,30 @@ import {
   type SyncConfig,
 } from "./supabase-client";
 import { dispatchSyncPulled } from "./sync-events";
-import { setSyncConfig } from "./sync-monitor";
+import {
+  recordPullFailure,
+  recordPullSkipped,
+  recordPullSuccess,
+  setSyncConfig,
+} from "./sync-monitor";
+import { getAuthToken, isAuthEnabled } from "../auth/auth-service";
 import { logger } from "../lib/logger";
 
 const MIN_SYNC_INTERVAL_MS = 3_000; // throttle for periodic syncs: 3 seconds
 
 export type { SyncConfig };
+
+/**
+ * Outcome of a pull-from-cloud attempt.
+ * Callers (realtime, bootstrap) can act on `reason` instead of guessing.
+ */
+export interface PullResult {
+  ok: boolean;
+  reason?: "NOT_CONFIGURED" | "OFFLINE" | "NO_SESSION" | "ERROR";
+  counts?: { products: number; variants: number; events: number };
+  /** Rows actually written locally (0 = cloud had nothing new for us). */
+  changed?: number;
+}
 
 /**
  * Compute exponential backoff delay in milliseconds.
@@ -47,10 +66,14 @@ export class SyncEngine {
   private client!: SupabaseClient;
   private timer: ReturnType<typeof setInterval> | null = null;
   private onlineHandler: (() => void) | null = null;
+  private visibilityHandler: (() => void) | null = null;
+  private focusHandler: (() => void) | null = null;
   private idleCallback: number | null = null;
   private running = false;
   private lastSyncTime = 0;
   private _syncing = false; // mutex: only one processQueue at a time
+  private _pullInFlight: Promise<PullResult> | null = null; // dedupes concurrent pulls
+  private lastBootstrapAt = 0;
 
   private constructor(config: SyncConfig = {}) {
     this.config = {
@@ -220,6 +243,14 @@ export class SyncEngine {
     }
 
     logger.log(`[Sync] Done — synced=${synced} failed=${failed}`);
+
+    // Keep the queue bounded. Previously SYNCED rows were never removed by the
+    // normal path, so sync_queue grew without limit on every device.
+    if (synced > 0) {
+      pruneSyncedItems().catch((err) =>
+        logger.warn("[Sync] Queue prune failed:", err)
+      );
+    }
   }
 
   /**
@@ -228,6 +259,12 @@ export class SyncEngine {
    */
   async hydrate(): Promise<void> {
     if (!this.isConfigured() || !this.isOnline()) return;
+
+    // Same auth rule as pullFromCloud(): an anonymous read is an empty read.
+    if (isAuthEnabled() && !getAuthToken()) {
+      logger.log("[Sync] Hydration skipped — no authenticated session yet");
+      return;
+    }
 
     const { isDatabaseEmpty, hydrateDatabase } = await import("../db/database");
     const empty = await isDatabaseEmpty();
@@ -259,12 +296,38 @@ export class SyncEngine {
   /**
    * Pull latest data from Supabase and merge it into the local database.
    * This is the KEY method that enables multi-device sync.
-   * It runs on startup, on network reconnect, and on every periodic tick.
+   * It runs on startup, on network reconnect, after sign-in, and on every tick.
    * Uses mergeFromCloud() which upserts — it never wipes local data.
+   *
+   * Returns a PullResult instead of silence: "the cloud had nothing new" and
+   * "the pull is broken" used to look identical to every caller.
    */
-  async pullFromCloud(): Promise<void> {
-    if (!this.isConfigured() || !this.isOnline()) return;
+  async pullFromCloud(): Promise<PullResult> {
+    if (!this.isConfigured()) return { ok: false, reason: "NOT_CONFIGURED" };
+    if (!this.isOnline()) return { ok: false, reason: "OFFLINE" };
 
+    // Every table is protected by `auth.role() = 'authenticated'`, so an
+    // anonymous GET answers `200 []`. Pulling before the session exists used to
+    // look like a successful, empty pull. Wait for auth instead.
+    if (isAuthEnabled() && !getAuthToken()) {
+      recordPullSkipped("NO_SESSION");
+      logger.log("[Sync] Pull skipped — no authenticated session yet");
+      return { ok: false, reason: "NO_SESSION" };
+    }
+
+    // Dedupe: the timer, the realtime channel and visibility events can all
+    // fire at once. Reuse the in-flight pull rather than hammering the API.
+    if (this._pullInFlight) return this._pullInFlight;
+
+    this._pullInFlight = this._doPull();
+    try {
+      return await this._pullInFlight;
+    } finally {
+      this._pullInFlight = null;
+    }
+  }
+
+  private async _doPull(): Promise<PullResult> {
     try {
       const [productDTOs, variantDTOs, eventDTOs] = await Promise.all([
         this.client.getProducts(),
@@ -277,14 +340,63 @@ export class SyncEngine {
       const variants = variantDTOs.map(fromVariantDTO);
       const events = eventDTOs.map(fromEventDTO);
 
-      await mergeFromCloud(products, variants, events);
+      const merged = await mergeFromCloud(products, variants, events);
+      const counts = {
+        products: products.length,
+        variants: variants.length,
+        events: events.length,
+      };
+      recordPullSuccess(counts);
 
-      // Notify React pages to reload their data from IndexedDB
-      dispatchSyncPulled();
+      // Only notify React pages when something actually changed. Reloading on
+      // every 30s tick made the ledger/analytics pages flash their skeletons.
+      if (merged.changed > 0) {
+        logger.log(
+          `[Sync] Pull merged ${merged.changed} change(s) ` +
+            `(products=${merged.products}, variants=${merged.variants}, events=${merged.events})`
+        );
+        dispatchSyncPulled();
+      }
 
-      logger.log(`[Sync] Pull complete: ${products.length} products, ${variants.length} variants, ${events.length} events`);
+      logger.log(
+        `[Sync] Pull complete: ${counts.products} products, ${counts.variants} variants, ${counts.events} events in cloud`
+      );
+      return { ok: true, counts, changed: merged.changed };
     } catch (err) {
-      logger.error("[Sync] Pull from cloud failed:", err);
+      const message = err instanceof Error ? err.message : String(err);
+      recordPullFailure(message);
+      logger.error("[Sync] Pull from cloud failed:", message);
+      // `logger` is silent in production builds — a failing pull must still be
+      // visible in the field, otherwise the app just looks "empty forever".
+      if (!import.meta.env.DEV) console.warn("[Sync] Pull from cloud failed:", message);
+      return { ok: false, reason: "ERROR" };
+    }
+  }
+
+  /**
+   * Bring this device up to date for a freshly authenticated session.
+   * Called by realtime on SIGNED_IN / when the channel (re)connects.
+   * Hydrates only when the local DB is empty, then pulls, then pushes.
+   */
+  async bootstrapForSession(): Promise<void> {
+    if (!this.isConfigured() || !this.isOnline()) return;
+    // Nothing to bootstrap until the session exists (RLS needs it anyway).
+    if (isAuthEnabled() && !getAuthToken()) return;
+
+    // Auth events can fire more than once per sign-in (INITIAL_SESSION +
+    // SIGNED_IN). One bootstrap per 5s window is plenty.
+    const now = Date.now();
+    if (now - this.lastBootstrapAt < 5_000) return;
+    this.lastBootstrapAt = now;
+
+    logger.log("[Sync] Bootstrapping sync for the current session...");
+    try {
+      await this.hydrate();
+      await this.pullFromCloud();
+    } finally {
+      this.processQueue().catch((err) =>
+        logger.warn("[Sync] Post-bootstrap push failed:", err)
+      );
     }
   }
 
@@ -305,10 +417,15 @@ export class SyncEngine {
   async triggerImmediateSync(): Promise<void> {
     // If a sync is already running, wait for it to finish then run again
     // so items queued during the current sync don't get dropped.
+    // Bounded wait: a hung request must not wedge every future local write.
     if (this._syncing) {
       await new Promise<void>((resolve) => {
+        const startedAt = Date.now();
         const check = setInterval(() => {
-          if (!this._syncing) { clearInterval(check); resolve(); }
+          if (!this._syncing || Date.now() - startedAt > 10_000) {
+            clearInterval(check);
+            resolve();
+          }
         }, 100);
       });
     }
@@ -342,11 +459,19 @@ export class SyncEngine {
       window.addEventListener("online", this.onlineHandler);
 
       // 3. Visibility change — pull when user switches back to this tab
-      document.addEventListener("visibilitychange", () => {
+      //    (named handler so stop() can actually detach it)
+      this.visibilityHandler = () => {
         if (document.visibilityState === "visible") {
           this.pullFromCloud().then(() => this.processQueue());
         }
-      });
+      };
+      document.addEventListener("visibilitychange", this.visibilityHandler);
+
+      // 3b. Window focus — a desktop tab can stay visible for days
+      this.focusHandler = () => {
+        this.pullFromCloud().then(() => this.processQueue());
+      };
+      window.addEventListener("focus", this.focusHandler);
 
       // 4. Idle sync — runs when browser is idle
       if ("requestIdleCallback" in window) {
@@ -381,6 +506,16 @@ export class SyncEngine {
     if (this.onlineHandler && typeof window !== "undefined") {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;
+    }
+
+    if (this.visibilityHandler && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+
+    if (this.focusHandler && typeof window !== "undefined") {
+      window.removeEventListener("focus", this.focusHandler);
+      this.focusHandler = null;
     }
 
     if (this.idleCallback !== null && typeof window !== "undefined") {

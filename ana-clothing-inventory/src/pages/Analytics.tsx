@@ -1,5 +1,5 @@
 // Analytics — KPIs, event trends (Recharts), and product performance
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   getStockSummary,
   getTopProducts,
@@ -8,6 +8,7 @@ import {
   type ProductPerformance,
   type TrendData,
 } from "../engine/analytics-engine"
+import { onSyncPulled } from "../sync/sync-events"
 import Card from "../ui/components/Card"
 import StatCard from "../ui/components/StatCard"
 import { Button } from "@/components/ui/button"
@@ -42,22 +43,35 @@ export default function Analytics() {
   const [loading, setLoading] = useState(true)
   const [trendsLoading, setTrendsLoading] = useState(false)
 
-  useEffect(() => {
-    async function load() {
-      const [summary, products, trendsData] = await Promise.all([
-        getStockSummary(),
-        getTopProducts(10),
-        getEventTrends("7d"),
-      ])
-      setStockSummary(summary)
-      setTopProducts(products)
-      setTrends(trendsData)
-      setLoading(false)
-    }
-    load()
+  // Latest selected range — a remote refresh must re-fetch the chart the user
+  // is actually looking at, not always the default 7d view.
+  const trendRangeRef = useRef<TrendRange>("7d")
+
+  const loadAll = useCallback(async (range: TrendRange) => {
+    const [summary, products, trendsData] = await Promise.all([
+      getStockSummary(),
+      getTopProducts(10),
+      getEventTrends(range),
+    ])
+    setStockSummary(summary)
+    setTopProducts(products)
+    setTrends(trendsData)
+    setLoading(false)
   }, [])
 
+  useEffect(() => {
+    // `loading` already starts as true, so no synchronous setState here.
+    void loadAll("7d")
+  }, [loadAll])
+
+  // Remote changes arrived from another device → refresh without the skeleton.
+  useEffect(
+    () => onSyncPulled(() => { void loadAll(trendRangeRef.current) }),
+    [loadAll]
+  )
+
   async function changeTrendRange(range: TrendRange) {
+    trendRangeRef.current = range
     setTrendRange(range)
     setTrendsLoading(true)
     const data = await getEventTrends(range)

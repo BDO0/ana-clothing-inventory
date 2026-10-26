@@ -49,6 +49,12 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
           const msg = (retried[0] as any).error_msg || `Failing to sync ${retried[0].type}`
           setErrorMsg(msg)
         }
+        // Incoming changes can fail while the outbound queue is empty, which
+        // used to display a cheerful "Synced" while the device received nothing.
+        else if (metrics.lastPullError) {
+          setSyncState("error")
+          setErrorMsg(`Pull failed: ${metrics.lastPullError}`)
+        }
         else if (metrics.retryQueueSize > 0) {
           setSyncState("syncing")
           setErrorMsg("")

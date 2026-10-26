@@ -112,6 +112,26 @@ export async function clearSyncedItems(): Promise<number> {
 }
 
 /**
+ * Drop SYNCED queue rows older than `maxAgeMs` (default 24h).
+ *
+ * The queue used to grow forever because nothing ever removed SYNCED rows
+ * during normal operation (`clearSyncedItems` was only reachable from an unused
+ * `sync()` path). Recent rows are kept on purpose: the sync chip and
+ * `getQueueStats()` report "synced" counts from them.
+ */
+export async function pruneSyncedItems(maxAgeMs = 24 * 60 * 60 * 1000): Promise<number> {
+  const cutoff = Date.now() - maxAgeMs;
+  const stale = await db.sync_queue
+    .where("status")
+    .equals("SYNCED")
+    .filter((item) => item.created_at < cutoff)
+    .primaryKeys();
+  if (stale.length === 0) return 0;
+  await db.sync_queue.bulkDelete(stale);
+  return stale.length;
+}
+
+/**
  * Get the event payload from a queue item.
  */
 export function getEventFromQueue(
