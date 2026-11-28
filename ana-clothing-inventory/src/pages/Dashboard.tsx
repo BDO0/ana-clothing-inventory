@@ -1,7 +1,9 @@
 // Dashboard — premium greeting, big numbers, activity timeline + sales chart
 import { useEffect, useState, useCallback } from "react"
+import { useNavigate } from "react-router-dom"
 import { getAllProducts, getAllVariants, getRecentEvents } from "../engine/queries"
-import { getStock } from "../engine/stock-engine"
+import { getStockMap } from "../engine/stock-engine"
+import { toDateInput } from "../lib/date-range"
 import { getDailySales } from "../engine/analytics-engine"
 import { getSyncMetrics, type SyncMetrics } from "../sync/sync-monitor"
 import { onSyncPulled } from "../sync/sync-events"
@@ -32,15 +34,16 @@ interface DashboardData {
 
 /** Pure read path — computes the dashboard payload without touching React state. */
 async function fetchDashboardData(): Promise<DashboardData> {
-  const [products, variants, events, metrics] = await Promise.all([
+  const [products, variants, events, metrics, stockMap] = await Promise.all([
     getAllProducts(),
     getAllVariants(),
     getRecentEvents(10),
     getSyncMetrics(),
+    getStockMap(),
   ])
 
-  const stockResults = await Promise.all(variants.map(async (v) => ({ variant: v, stock: await getStock(v.id) })))
-  const totalStock = stockResults.reduce((sum, r) => sum + r.stock, 0)
+  // One pass over the event log instead of one scan per variant.
+  const totalStock = variants.reduce((sum, variant) => sum + (stockMap.get(variant.id) ?? 0), 0)
 
   const chartData: { date: string; sales: number }[] = []
   for (let i = 6; i >= 0; i--) {
@@ -74,6 +77,7 @@ function Loader() {
 }
 
 export default function Dashboard() {
+  const navigate = useNavigate()
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -108,6 +112,11 @@ export default function Dashboard() {
     quantity: e.quantity,
     label: e.reference ?? e.note ?? "No reference",
     timestamp: e.created_at,
+    // Drill-through: the exact day this movement happened, for this variant.
+    onSelect: () => {
+      const day = toDateInput(e.created_at)
+      navigate(`/history?variant=${encodeURIComponent(e.variant_id)}&day=${day}`)
+    },
   }))
 
   return (

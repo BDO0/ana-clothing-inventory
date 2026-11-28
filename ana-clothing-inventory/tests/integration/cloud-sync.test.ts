@@ -12,6 +12,7 @@ import {
   setCloudData,
   resetCloudData,
   createFailureHandlers,
+  getEventGetUrls,
 } from "../mocks/supabaseHandlers";
 import { resetDatabase } from "../utils/testHelpers";
 import type { InventoryEvent, Product, Variant } from "../../src/db/models";
@@ -360,3 +361,120 @@ describe("pullFromCloud — inbound sync over HTTP", () => {
     expect(result).toEqual({ ok: false, reason: "NOT_CONFIGURED" });
   });
 });
+
+describe("pullFromCloud — incremental event cursor", () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    resetCloudData();
+    server.resetHandlers(...successHandlers);
+    SyncEngine.resetInstance();
+    setCloudData({
+      products: [cloudProduct],
+      variants: [cloudVariant],
+      events: [cloudEvent],
+    });
+    Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+  });
+
+  afterEach(() => {
+    SyncEngine.resetInstance();
+    resetCloudData();
+  });
+
+  function makeEngine(): SyncEngine {
+    return SyncEngine.getInstance({
+      supabaseUrl: "https://mock.supabase.co",
+      supabaseKey: "mock-anon-key",
+    });
+  }
+
+  it("downloads everything once, then only the delta", async () => {
+    const engine = makeEngine();
+    await engine.pullFromCloud();
+
+    // No watermark yet → a full pull (no created_at filter).
+    const first = new URL(getEventGetUrls()[0]);
+    expect(first.searchParams.get("created_at")).toBeNull();
+
+    await engine.pullFromCloud();
+
+    // Newest known event is T0+1000; the cursor rewinds by the 5-minute overlap.
+    const second = new URL(getEventGetUrls()[1]);
+    expect(second.searchParams.get("created_at")).toBe(
+      `gte.${iso(T0 + 1000 - 5 * 60_000)}`
+    );
+  });
+
+  it("keeps the overlap wide enough for an event uploaded late", async () => {
+    const engine = makeEngine();
+    await engine.pullFromCloud();
+
+    // A phone with a slow clock records a movement one minute "in the past".
+    const lateTimestamp = T0 + 1000 - 60_000;
+    setCloudData({
+      events: [
+        cloudEvent,
+        {
+          id: "evt-late",
+          variant_id: "var-1",
+          type: "SALE",
+          quantity: 1,
+          reference: null,
+          note: null,
+          created_at: iso(lateTimestamp),
+          synced: true,
+        },
+      ],
+    });
+
+    const result = await engine.pullFromCloud();
+    expect(result.ok).toBe(true);
+
+    const url = new URL(getEventGetUrls()[1]);
+    const cursor = url.searchParams.get("created_at") ?? "";
+    expect(cursor.startsWith("gte.")).toBe(true);
+    // The request must reach back further than the late event, otherwise it
+    // would be invisible on this device forever.
+    expect(Date.parse(cursor.slice(4))).toBeLessThanOrEqual(lateTimestamp);
+    expect(await db.inventory_events.get("evt-late")).toBeDefined();
+  });
+
+  it("resyncFromCloud clears the cursor and re-downloads without duplicating", async () => {
+    const engine = makeEngine();
+    await engine.pullFromCloud();
+    await engine.pullFromCloud();
+    expect(new URL(getEventGetUrls()[1]).searchParams.get("created_at")).not.toBeNull();
+
+    const result = await engine.resyncFromCloud();
+
+    expect(result.ok).toBe(true);
+    const third = new URL(getEventGetUrls()[2]);
+    expect(third.searchParams.get("created_at")).toBeNull();
+    // Events are append-only: re-reading the whole table must not duplicate.
+    expect(await db.inventory_events.count()).toBe(1);
+  });
+
+  it("ignores a stale watermark on the first pull of a new session", async () => {
+    const engine = makeEngine();
+    await engine.pullFromCloud();
+    await engine.pullFromCloud();
+    expect(new URL(getEventGetUrls()[1]).searchParams.get("created_at")).not.toBeNull();
+
+    // "App relaunch": a device that was offline may have uploaded week-old
+    // events (created_at is client time), so the session still starts with a
+    // full read and only the 30s ticks use the cursor.
+    SyncEngine.resetInstance();
+    const relaunched = makeEngine();
+    await relaunched.pullFromCloud();
+
+    expect(new URL(getEventGetUrls()[2]).searchParams.get("created_at")).toBeNull();
+  });
+
+  it("does not resync when Supabase is not configured", async () => {
+    SyncEngine.resetInstance();
+    const engine = SyncEngine.getInstance();
+
+    expect(await engine.resyncFromCloud()).toEqual({ ok: false, reason: "NOT_CONFIGURED" });
+  });
+});
+

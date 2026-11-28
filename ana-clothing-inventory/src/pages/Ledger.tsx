@@ -1,231 +1,667 @@
-import { useState, useEffect, useMemo, useCallback } from "react"
-import { db } from "../db/database"
-import { getAllProducts, getAllVariants } from "../engine/queries"
-import { getStock } from "../engine/stock-engine"
-import { onSyncPulled } from "../sync/sync-events"
-import { ChevronLeft, ChevronRight, Calendar } from "lucide-react"
-import { Button } from "@/components/ui/button"
+// Ledger — the monthly sales matrix.
+//
+// Reading rules enforced here:
+//   • Only variants that actually sold are shown by default ("Only selling
+//     items"), because the screen answers "what sold", not "what exists".
+//   • The hidden rows are never lost: one click reveals them, and the count is
+//     always on screen.
+//   • Sellers come first; idle variants are alphabetical.
+//   • The month total is visible at the top, in the toolbar and in the sticky
+//     footer row, so it is never scrolled away.
+//   • CSV export uses the identical rule as the screen (totalSales > 0), so the
+//     file never disagrees with what the user is looking at.
 
-interface LedgerRow {
-  id: string
-  pName: string
-  vDetails: string
-  fullName: string
-  sku: string
-  currentStock: number
-  dailySales: Record<number, number>
-  totalSales: number
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { useNavigate } from "react-router-dom"
+import {
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  LayoutList,
+  Search,
+  ShoppingBag,
+  Table2,
+  Tag,
+  TrendingUp,
+} from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import StatCard from "../ui/components/StatCard"
+import { fetchLedgerSnapshot, type LedgerRow, type LedgerSnapshot } from "../engine/ledger-engine"
+import { getSalesDateRange } from "../engine/queries"
+import { onSyncPulled } from "../sync/sync-events"
+import { downloadCsv, type CsvCell } from "../lib/csv"
+import { monthBounds, parseMonthInput, toDateInput, toMonthInput } from "../lib/date-range"
+
+const pad2 = (n: number) => String(n).padStart(2, "0")
+
+function matchesSearch(row: LedgerRow, term: string): boolean {
+  if (!term) return true
+  return `${row.pName} ${row.vDetails} ${row.sku}`.toLowerCase().includes(term)
 }
 
-/** Pure read path — builds the month's ledger rows without touching React state. */
-async function fetchLedgerRows(year: number, month: number, daysInMonth: number): Promise<LedgerRow[]> {
-  const products = await getAllProducts()
-  const variants = await getAllVariants()
-
-  // Create a map of product names
-  const pMap = new Map(products.map(p => [p.id, p.name]))
-
-  // Get all SALE events for this month
-  const startOfMonth = new Date(year, month, 1).getTime()
-  const endOfMonth = new Date(year, month + 1, 0, 23, 59, 59, 999).getTime()
-
-  const sales = await db.inventory_events
-    .where("type").equals("SALE")
-    .and(e => e.created_at >= startOfMonth && e.created_at <= endOfMonth)
-    .toArray()
-
-  // Group sales by variant and day
-  const salesByVariant: Record<string, Record<number, number>> = {}
-  for (const sale of sales) {
-    const day = new Date(sale.created_at).getDate()
-
-    if (!salesByVariant[sale.variant_id]) salesByVariant[sale.variant_id] = {}
-    if (!salesByVariant[sale.variant_id][day]) salesByVariant[sale.variant_id][day] = 0
-
-    salesByVariant[sale.variant_id][day] += sale.quantity
-  }
-
-  // Build ledger rows
-  const rows: LedgerRow[] = []
-  for (const v of variants) {
-    const pName = pMap.get(v.product_id) || "Unknown"
-    const vDetails = `${v.size || "N/A"} / ${v.color || "N/A"}`
-    const fullName = `${pName} — ${vDetails}`
-
-    const vSales = salesByVariant[v.id] || {}
-    let totalSales = 0
-    const dailySales: Record<number, number> = {}
-
-    for (let d = 1; d <= daysInMonth; d++) {
-      const qty = vSales[d] || 0
-      dailySales[d] = qty
-      totalSales += qty
+/** Months covered by the shop's sales history, plus the month on screen. */
+function buildMonthOptions(
+  range: { min: number; max: number } | null,
+  year: number,
+  month: number
+): { value: string; label: string }[] {
+  const options = new Map<string, string>()
+  const add = (y: number, m: number) => {
+    const value = `${y}-${pad2(m + 1)}`
+    if (!options.has(value)) {
+      options.set(
+        value,
+        new Date(y, m, 1).toLocaleDateString(undefined, { month: "short", year: "numeric" })
+      )
     }
-
-    const currentStock = await getStock(v.id)
-
-    rows.push({
-      id: v.id,
-      pName,
-      vDetails,
-      fullName,
-      sku: v.sku || "No SKU",
-      currentStock,
-      dailySales,
-      totalSales
-    })
   }
 
-  // Sort alphabetically by product name
-  rows.sort((a, b) => a.fullName.localeCompare(b.fullName))
-  return rows
+  if (range) {
+    const first = new Date(range.min)
+    const last = new Date(range.max)
+    let y = first.getFullYear()
+    let m = first.getMonth()
+    // Hard stop: a corrupt timestamp must not spin here forever.
+    for (let i = 0; i < 240; i++) {
+      add(y, m)
+      if (y === last.getFullYear() && m === last.getMonth()) break
+      m += 1
+      if (m > 11) {
+        m = 0
+        y += 1
+      }
+    }
+  }
+
+  add(year, month)
+  return [...options.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([value, label]) => ({ value, label }))
 }
 
 export default function Ledger() {
-  const [currentDate, setCurrentDate] = useState(new Date())
-  const [loading, setLoading] = useState(true)
-  const [ledgerData, setLedgerData] = useState<LedgerRow[]>([])
-  
-  // Date utils
-  const year = currentDate.getFullYear()
-  const month = currentDate.getMonth() // 0-indexed
-  const daysInMonth = new Date(year, month + 1, 0).getDate()
-  const monthName = currentDate.toLocaleString('default', { month: 'long' })
-  
-  const days = Array.from({ length: daysInMonth }, (_, i) => i + 1)
+  const navigate = useNavigate()
+  const [currentDate, setCurrentDate] = useState(() => {
+    const now = new Date()
+    return new Date(now.getFullYear(), now.getMonth(), 1)
+  })
+  const [snapshot, setSnapshot] = useState<LedgerSnapshot | null>(null)
+  const [salesRange, setSalesRange] = useState<{ min: number; max: number } | null>(null)
+  const [onlySelling, setOnlySelling] = useState(true)
+  const [compact, setCompact] = useState(false)
+  const [search, setSearch] = useState("")
 
-  const commitLedgerRows = useCallback((rows: LedgerRow[]) => {
-    setLedgerData(rows)
-    setLoading(false)
+  const year = currentDate.getFullYear()
+  const month = currentDate.getMonth()
+  const { daysInMonth, start: monthStart, end: monthEnd } = monthBounds(year, month)
+  const monthName = currentDate.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+
+  const days = useMemo(
+    () => Array.from({ length: daysInMonth }, (_, i) => i + 1),
+    [daysInMonth]
+  )
+
+  const commitSnapshot = useCallback((next: LedgerSnapshot) => {
+    setSnapshot(next)
   }, [])
 
   useEffect(() => {
     let cancelled = false
-    void fetchLedgerRows(year, month, daysInMonth).then((rows) => {
-      if (!cancelled) commitLedgerRows(rows)
+    void fetchLedgerSnapshot(year, month).then((next) => {
+      if (!cancelled) commitSnapshot(next)
     })
     // Remote data arrived from another device → refresh silently (no skeleton).
     const unsubscribe = onSyncPulled(() => {
-      void fetchLedgerRows(year, month, daysInMonth).then(commitLedgerRows)
+      void fetchLedgerSnapshot(year, month).then(commitSnapshot)
     })
     return () => {
       cancelled = true
       unsubscribe()
     }
-  }, [year, month, daysInMonth, commitLedgerRows])
+  }, [year, month, commitSnapshot])
 
-  // Handlers for month navigation
-  const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1))
-  const nextMonth = () => setCurrentDate(new Date(year, month + 1, 1))
-  const today = () => setCurrentDate(new Date())
-  
-  // Calculate bottom totals
-  const dailyTotals = useMemo(() => {
-    const totals: Record<number, number> = {}
-    days.forEach(d => totals[d] = 0)
-    let grandTotal = 0
-    
-    ledgerData.forEach(row => {
-      days.forEach(d => {
-        totals[d] += row.dailySales[d]
-      })
-      grandTotal += row.totalSales
+  useEffect(() => {
+    let cancelled = false
+    void getSalesDateRange().then((range) => {
+      if (!cancelled) setSalesRange(range)
     })
-    
-    return { daily: totals, grand: grandTotal }
-  }, [ledgerData, days])
+    const unsubscribe = onSyncPulled(() => {
+      void getSalesDateRange().then(setSalesRange)
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [])
+
+  // The previous month stays on screen until the new one is ready, so switching
+  // months does not flash a skeleton over data the user is reading.
+  const data = snapshot && snapshot.year === year && snapshot.month === month ? snapshot : null
+
+  const { rows, sellingCount } = useMemo(() => {
+    if (!data) return { rows: [] as LedgerRow[], sellingCount: 0 }
+    const term = search.trim().toLowerCase()
+    const selling = data.selling.filter((row) => matchesSearch(row, term))
+    const idle = data.idle.filter((row) => matchesSearch(row, term))
+    // While searching, idle rows stay reachable even with the toggle on —
+    // otherwise a search for an item that did not sell returns "nothing".
+    const showIdle = term.length > 0 || !onlySelling
+    return {
+      rows: showIdle ? [...selling, ...idle] : selling,
+      sellingCount: selling.length,
+    }
+  }, [data, search, onlySelling])
+
+  const visibleTotals = useMemo(() => {
+    const daily: Record<number, number> = {}
+    for (const day of days) daily[day] = 0
+    let grand = 0
+    for (const row of rows) {
+      for (const day of days) daily[day] += row.dailySales[day] ?? 0
+      grand += row.totalSales
+    }
+    return { daily, grand }
+  }, [rows, days])
+
+  const monthOptions = useMemo(
+    () => buildMonthOptions(salesRange, year, month),
+    [salesRange, year, month]
+  )
+
+  /** Largest cell of the compact view's bars. */
+  const maxRowTotal = useMemo(
+    () => rows.reduce((max, row) => Math.max(max, row.totalSales), 0),
+    [rows]
+  )
+
+  const shiftMonth = (delta: number) => {
+    setCurrentDate(new Date(year, month + delta, 1))
+  }
+
+  const goToMonth = (value: string) => {
+    const parsed = parseMonthInput(value)
+    if (parsed) setCurrentDate(parsed)
+  }
+
+  /** Deep link into History for the whole month, or for one day of it. */
+  const openHistory = (row: LedgerRow, day?: number) => {
+    const params = new URLSearchParams()
+    params.set("product", row.productId)
+    params.set("variant", row.id)
+    if (day !== undefined) {
+      const date = toDateInput(new Date(year, month, day).getTime())
+      params.set("from", date)
+      params.set("to", date)
+    } else {
+      params.set("from", toDateInput(monthStart))
+      params.set("to", toDateInput(monthEnd))
+    }
+    navigate(`/history?${params.toString()}`)
+  }
+
+  /**
+   * Export the month's sales matrix.
+   *
+   * Deliberately sales-only (`totalSales > 0`), matching the screen: a month
+   * with no sales produces a header plus a zero TOTAL row, not a wall of
+   * zeroes. Stock movements live in the History export.
+   */
+  const exportMatrix = () => {
+    if (!data) return
+    const header: CsvCell[] = ["Product", "Variant", "SKU", "Stock", ...days.map(String), "Total"]
+    const body: CsvCell[][] = data.selling.map((row) => [
+      row.pName,
+      row.vDetails,
+      row.sku,
+      row.currentStock,
+      ...days.map((day) => row.dailySales[day] ?? 0),
+      row.totalSales,
+    ])
+    const totalRow: CsvCell[] = [
+      "TOTAL",
+      "",
+      "",
+      "",
+      ...days.map((day) => data.dailyTotals[day] ?? 0),
+      data.grandTotal,
+    ]
+
+    downloadCsv(`ledger_${year}-${pad2(month + 1)}_sales.csv`, [
+      ["Monthly Sales Ledger", monthName],
+      ["Exported", new Date().toLocaleString()],
+      [],
+      header,
+      ...body,
+      totalRow,
+    ])
+  }
+
+  /** Export a per-variant summary of the month. */
+  const exportSummary = () => {
+    if (!data) return
+    downloadCsv(`ledger_${year}-${pad2(month + 1)}_summary.csv`, [
+      ["Monthly Sales Summary", monthName],
+      ["Exported", new Date().toLocaleString()],
+      [],
+      ["Product", "Variant", "SKU", "Units Sold", "Stock Left"],
+      ...data.selling.map((row) => [
+        row.pName,
+        row.vDetails,
+        row.sku,
+        row.totalSales,
+        row.currentStock,
+      ]),
+      ["TOTAL", "", "", data.grandTotal, data.totalUnitsInStock],
+    ])
+  }
+
+  /**
+   * Nearest month that actually has sales, when the month on screen has none.
+   * A shop that opens the app in a quiet month should still find its data.
+   */
+  const nearestSalesMonth = useMemo(() => {
+    if (!salesRange) return null
+    const target = salesRange.max < monthStart ? salesRange.max : salesRange.min > monthEnd ? salesRange.min : null
+    if (target === null) return null
+    const date = new Date(target)
+    return { year: date.getFullYear(), month: date.getMonth() }
+  }, [salesRange, monthStart, monthEnd])
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-120px)] space-y-4">
+    <div className="flex flex-col gap-4 min-h-[calc(100dvh-120px)]">
       {/* Header */}
-      <div className="flex items-center justify-between flex-shrink-0">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between flex-shrink-0">
         <div>
           <h2 className="text-xl font-semibold text-text tracking-tight m-0">Monthly Ledger</h2>
-          <p className="mt-1 text-[13px] text-muted m-0">Matrix tracking for daily sales and current stock.</p>
+          <p className="mt-1 text-[13px] text-muted m-0">
+            Daily sales by variant. Items that did not sell are hidden, never lost.
+          </p>
         </div>
-        
-        <div className="flex items-center gap-2 bg-surface border border-border p-1 rounded-md shadow-sm">
-          <Button variant="ghost" size="sm" onClick={prevMonth} className="h-7 px-2"><ChevronLeft size={16} /></Button>
-          <div 
-            className="flex items-center gap-2 px-2 text-sm font-medium w-[130px] justify-center cursor-pointer hover:text-accent transition-colors"
-            onClick={today}
-            title="Go to current month"
-          >
-            <Calendar size={14} className="text-muted" />
-            {monthName} {year}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-surface border border-border p-1 rounded-md shadow-sm">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => shiftMonth(-1)}
+              className="h-7 px-2"
+              aria-label="Previous month"
+            >
+              <ChevronLeft size={16} />
+            </Button>
+            <select
+              value={toMonthInput(currentDate)}
+              onChange={(event) => goToMonth(event.target.value)}
+              aria-label="Ledger month"
+              className="h-7 border-0 bg-transparent text-sm font-medium text-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-sm cursor-pointer"
+            >
+              {monthOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => shiftMonth(1)}
+              className="h-7 px-2"
+              aria-label="Next month"
+            >
+              <ChevronRight size={16} />
+            </Button>
+            <button
+              type="button"
+              onClick={() => {
+                const now = new Date()
+                setCurrentDate(new Date(now.getFullYear(), now.getMonth(), 1))
+              }}
+              title="Jump to the current month"
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-muted hover:text-accent transition-colors"
+            >
+              <Calendar size={12} />
+              Today
+            </button>
           </div>
-          <Button variant="ghost" size="sm" onClick={nextMonth} className="h-7 px-2"><ChevronRight size={16} /></Button>
+
+          {/* The month total, pinned in the header — never scrolled away. */}
+          <div className="flex h-9 items-center gap-1.5 rounded-md border border-accent/25 bg-accent/[0.06] px-3">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-accent/80">
+              Total
+            </span>
+            <span className="text-sm font-bold text-accent">{data ? data.grandTotal : "—"}</span>
+            <span className="text-[10px] text-accent/70">units</span>
+          </div>
+
+          <Button variant="outline" size="sm" onClick={exportMatrix} disabled={!data}>
+            <Download size={14} className="mr-2" /> Export CSV
+          </Button>
+          <Button variant="ghost" size="sm" onClick={exportSummary} disabled={!data}>
+            Summary CSV
+          </Button>
         </div>
       </div>
-      
-      {/* Table */}
+
+      {/* KPI strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 flex-shrink-0">
+        <StatCard
+          label="Units Sold"
+          value={data ? data.grandTotal : "—"}
+          icon={ShoppingBag}
+          description={`${monthName}`}
+        />
+        <StatCard
+          label="Selling Items"
+          value={data ? data.selling.length : "—"}
+          accent="success"
+          icon={Tag}
+          description={data ? `${data.sellingProducts} product(s) · ${data.idle.length} idle` : undefined}
+        />
+        <StatCard
+          label="Days With Sales"
+          value={data ? data.activeDays : "—"}
+          accent="muted"
+          icon={Calendar}
+          description={data ? `of ${data.daysInMonth} days in ${monthName}` : undefined}
+        />
+        <StatCard
+          label="Top Seller"
+          value={data?.topSeller ? data.topSeller.totalSales : "—"}
+          accent="warning"
+          icon={TrendingUp}
+          description={data?.topSeller ? `${data.topSeller.pName} · ${data.topSeller.vDetails}` : "No sales this month"}
+        />
+      </div>
+
+      {/* Matrix */}
       <div className="bg-surface rounded-xl border border-border shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
-        <div className="overflow-x-auto overflow-y-auto flex-1 custom-scrollbar">
-          <table className="w-full text-left border-collapse min-w-max text-[13px]">
-            <thead className="sticky top-0 z-20 bg-surface shadow-[0_1px_3px_0_rgba(0,0,0,0.05)]">
-              <tr>
-                <th className="p-3 border-b border-r border-border font-semibold text-text min-w-[160px] max-w-[160px] md:min-w-[240px] md:max-w-[240px] sticky left-0 z-30 bg-surface shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">Product Variant</th>
-                <th className="p-3 border-b border-r border-border font-semibold text-text min-w-[70px] md:min-w-[80px] md:sticky md:left-[240px] z-30 bg-surface text-center">Stock</th>
-                {days.map(d => (
-                  <th key={d} className="p-2 border-b border-border font-medium text-muted text-center min-w-[36px] bg-black/[0.01]">
-                    {d}
-                  </th>
-                ))}
-                <th className="p-3 border-b border-l border-border font-semibold text-accent min-w-[70px] md:min-w-[80px] md:sticky md:right-0 z-20 bg-surface shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.05)] text-center">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                 <tr><td colSpan={days.length + 3} className="p-8 text-center text-muted">Loading ledger data...</td></tr>
-              ) : ledgerData.length === 0 ? (
-                 <tr><td colSpan={days.length + 3} className="p-8 text-center text-muted">No products found.</td></tr>
+        {/* Toolbar — actions and the month total stay reachable while scrolling */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-border p-2.5 flex-shrink-0">
+          <div className="relative">
+            <Search
+              size={13}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search product, variant or SKU"
+              aria-label="Search ledger rows"
+              className="h-8 w-[210px] rounded-md border border-border bg-bg pl-8 pr-2 text-xs text-text placeholder:text-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOnlySelling((value) => !value)}
+            aria-pressed={onlySelling}
+            className={cn(
+              "h-8 rounded-md border px-2.5 text-[11px] font-semibold transition-colors",
+              onlySelling
+                ? "border-success/30 bg-success/10 text-success"
+                : "border-border bg-surface text-muted hover:text-text"
+            )}
+          >
+            Only selling items
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCompact((value) => !value)}
+            className="flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-[11px] font-semibold text-muted transition-colors hover:text-text"
+          >
+            {compact ? <Table2 size={12} /> : <LayoutList size={12} />}
+            {compact ? "Matrix view" : "Totals view"}
+          </button>
+
+          <div className="ml-auto flex items-center gap-1.5 text-[11px] text-muted">
+            <span className="font-semibold uppercase tracking-wider">Total</span>
+            <span className="text-sm font-bold text-accent">{data ? data.grandTotal : "—"}</span>
+            <span>units</span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 custom-scrollbar">
+          {!data ? (
+            <div className="p-8 text-center text-[13px] text-muted">Loading ledger data…</div>
+          ) : compact ? (
+            <div className="space-y-1.5 p-3">
+              <div className="grid grid-cols-[1fr_auto_5rem] gap-3 px-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                <span>Item</span>
+                <span className="text-right">Sold</span>
+                <span className="text-right">Stock</span>
+              </div>
+              {rows.length === 0 ? (
+                <p className="py-6 text-center text-[13px] text-muted">
+                  Nothing to show for {monthName}.
+                </p>
               ) : (
-                <>
-                  {ledgerData.map((row) => (
-                    <tr key={row.id} className="hover:bg-black/[0.02] border-b border-border last:border-0 group transition-colors">
-                      <td className="p-2.5 border-r border-border min-w-[160px] max-w-[160px] md:min-w-[240px] md:max-w-[240px] sticky left-0 z-10 bg-surface group-hover:bg-[#FDFCFB] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.02)] align-top">
-                        <div className="text-[11px] text-muted leading-tight mb-0.5 line-clamp-2 whitespace-normal break-words" title={row.pName}>{row.pName}</div>
-                        <div className="font-semibold text-[13px] text-text truncate w-full" title={row.vDetails}>{row.vDetails}</div>
-                        <div className="text-[9px] text-muted/60 tracking-wider truncate w-full mt-0.5 font-mono" title={row.sku}>{row.sku}</div>
+                rows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    onClick={() => openHistory(row)}
+                    title="Open this variant's history"
+                    className="grid w-full grid-cols-[1fr_auto_5rem] items-center gap-3 rounded-lg px-1 py-1.5 text-left transition-colors hover:bg-black/[0.03]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-text">{row.pName}</div>
+                      <div className="truncate text-[10px] text-muted">
+                        {row.vDetails} · {row.sku}
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-black/5">
+                        <div
+                          className="h-full rounded-full bg-accent"
+                          style={{
+                            width: `${maxRowTotal > 0 ? Math.round((row.totalSales / maxRowTotal) * 100) : 0}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <span className="text-right text-sm font-bold text-accent">
+                      {row.totalSales > 0 ? row.totalSales : "—"}
+                    </span>
+                    <span className="text-right text-[11px] text-muted">{row.currentStock}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : (
+            <table className="w-full min-w-max border-collapse text-left text-[13px]">
+              <thead className="sticky top-0 z-20 bg-surface shadow-[0_1px_3px_0_rgba(0,0,0,0.05)]">
+                <tr>
+                  <th className="sticky left-0 z-30 min-w-[160px] max-w-[160px] border-b border-r border-border bg-surface p-3 font-semibold text-text shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] md:min-w-[240px] md:max-w-[240px]">
+                    Product Variant
+                  </th>
+                  <th className="min-w-[64px] border-b border-r border-border bg-surface p-3 text-center font-semibold text-text md:sticky md:left-[240px] md:z-30 md:min-w-[80px]">
+                    Stock
+                  </th>
+                  {days.map((day) => (
+                    <th
+                      key={day}
+                      className="min-w-[36px] border-b border-border bg-black/[0.01] p-2 text-center font-medium text-muted"
+                    >
+                      {day}
+                    </th>
+                  ))}
+                  <th className="sticky right-0 z-20 min-w-[64px] border-b border-l border-border bg-surface p-3 text-center font-semibold text-accent shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.05)]">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={days.length + 3} className="p-8 text-center">
+                      {data.selling.length === 0 && search.trim() === "" ? (
+                        <div className="flex flex-col items-center gap-2">
+                          <p className="m-0 text-[13px] text-muted">
+                            No sales recorded in {monthName}.
+                          </p>
+                          {nearestSalesMonth && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                setCurrentDate(
+                                  new Date(nearestSalesMonth.year, nearestSalesMonth.month, 1)
+                                )
+                              }
+                            >
+                              Go to{" "}
+                              {new Date(
+                                nearestSalesMonth.year,
+                                nearestSalesMonth.month,
+                                1
+                              ).toLocaleDateString(undefined, {
+                                month: "long",
+                                year: "numeric",
+                              })}
+                            </Button>
+                          )}
+                          {data.idle.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setOnlySelling(false)}
+                              className="text-[11px] font-semibold text-muted transition-colors hover:text-accent"
+                            >
+                              + {data.idle.length} item{data.idle.length === 1 ? "" : "s"} with no
+                              sales — show
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="m-0 text-[13px] text-muted">
+                          No items match &quot;{search}&quot;.
+                        </p>
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  <>
+                    {rows.map((row, index) => (
+                      <tr
+                        key={row.id}
+                        className={cn(
+                          "group border-b border-border transition-colors last:border-0 hover:bg-black/[0.02]",
+                          index >= sellingCount && "bg-black/[0.015]"
+                        )}
+                      >
+                        <td
+                          onClick={() => openHistory(row)}
+                          title="Open this variant's history"
+                          className="sticky left-0 z-10 min-w-[160px] max-w-[160px] cursor-pointer border-r border-border bg-surface p-2.5 align-top shadow-[2px_0_5px_-2px_rgba(0,0,0,0.02)] group-hover:bg-[#FDFCFB] md:min-w-[240px] md:max-w-[240px]"
+                        >
+                          <div
+                            className="mb-0.5 line-clamp-2 whitespace-normal break-words text-[11px] leading-tight text-muted"
+                            title={row.pName}
+                          >
+                            {row.pName}
+                          </div>
+                          <div
+                            className="w-full truncate text-[13px] font-semibold text-text"
+                            title={row.vDetails}
+                          >
+                            {row.vDetails}
+                          </div>
+                          <div
+                            className="mt-0.5 w-full truncate font-mono text-[9px] tracking-wider text-muted/60"
+                            title={row.sku}
+                          >
+                            {row.sku}
+                          </div>
+                        </td>
+                        <td className="min-w-[64px] border-r border-border bg-surface p-2.5 text-center group-hover:bg-[#FDFCFB] md:sticky md:left-[240px] md:z-10 md:min-w-[80px]">
+                          <span
+                            className={cn(
+                              "font-semibold",
+                              row.currentStock <= 5 ? "text-error" : "text-success"
+                            )}
+                          >
+                            {row.currentStock}
+                          </span>
+                        </td>
+                        {days.map((day) => {
+                          const value = row.dailySales[day] ?? 0
+                          return (
+                            <td
+                              key={day}
+                              className="border-r border-border/30 p-2 text-center last:border-r-0"
+                            >
+                              {value > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openHistory(row, day)}
+                                  title={`Open ${row.pName} on day ${day}`}
+                                  className="font-medium text-text transition-colors hover:text-accent hover:underline"
+                                >
+                                  {value}
+                                </button>
+                              ) : (
+                                <span className="text-muted/20">-</span>
+                              )}
+                            </td>
+                          )
+                        })}
+                        <td className="sticky right-0 z-10 min-w-[64px] border-l border-border bg-accent/[0.01] p-2.5 text-center font-bold text-accent group-hover:bg-[#FDFCFB]">
+                          {row.totalSales > 0 ? (
+                            row.totalSales
+                          ) : (
+                            <span className="text-muted/20">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+
+                    {onlySelling && search.trim() === "" && data.idle.length > 0 && (
+                      <tr>
+                        <td colSpan={days.length + 3} className="border-t border-border p-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setOnlySelling(false)}
+                            className="text-[11px] font-semibold text-muted transition-colors hover:text-accent"
+                          >
+                            + {data.idle.length} item{data.idle.length === 1 ? "" : "s"} with no
+                            sales this month — show
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+
+                    <tr className="sticky bottom-0 z-20 bg-surface shadow-[0_-2px_5px_-2px_rgba(0,0,0,0.05)]">
+                      <td className="sticky left-0 z-30 min-w-[160px] max-w-[160px] border-t-2 border-r border-border bg-surface p-3 font-semibold text-text shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] md:min-w-[240px] md:max-w-[240px]">
+                        Daily Totals
                       </td>
-                      <td className="p-2.5 border-r border-border min-w-[70px] md:min-w-[80px] md:sticky md:left-[240px] z-10 bg-surface group-hover:bg-[#FDFCFB] text-center">
-                        <span className={`font-semibold ${row.currentStock <= 5 ? "text-error" : "text-success"}`}>
-                          {row.currentStock}
-                        </span>
+                      <td className="min-w-[64px] border-t-2 border-r border-border bg-surface p-3 text-center text-xs font-medium text-muted md:sticky md:left-[240px] md:z-30 md:min-w-[80px]">
+                        {rows.length} shown
                       </td>
-                      {days.map(d => {
-                        const val = row.dailySales[d]
+                      {days.map((day) => {
+                        const value = visibleTotals.daily[day]
                         return (
-                          <td key={d} className="p-2 text-center border-r border-border/30 last:border-r-0">
-                            {val > 0 ? <span className="font-medium text-text">{val}</span> : <span className="text-muted/20">-</span>}
+                          <td
+                            key={day}
+                            className="border-t-2 border-r border-border/30 bg-black/[0.01] p-2 text-center text-[12px] font-semibold last:border-r-0"
+                          >
+                            {value > 0 ? (
+                              <span className="text-accent">{value}</span>
+                            ) : (
+                              <span className="text-muted/30">-</span>
+                            )}
                           </td>
                         )
                       })}
-                      <td className="p-2.5 border-l border-border min-w-[70px] md:min-w-[80px] md:sticky md:right-0 z-10 bg-surface group-hover:bg-[#FDFCFB] text-center font-bold text-accent bg-accent/[0.01]">
-                        {row.totalSales > 0 ? row.totalSales : <span className="text-muted/20">-</span>}
+                      <td className="sticky right-0 z-20 min-w-[64px] border-t-2 border-l border-border bg-accent p-3 text-center font-bold text-white shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.05)]">
+                        {visibleTotals.grand}
                       </td>
                     </tr>
-                  ))}
-                  {/* Bottom Totals Row */}
-                  <tr className="sticky bottom-0 z-20 bg-surface shadow-[0_-2px_5px_-2px_rgba(0,0,0,0.05)]">
-                    <td className="p-3 border-t-2 border-r border-border min-w-[160px] max-w-[160px] md:min-w-[240px] md:max-w-[240px] sticky left-0 z-30 bg-surface font-semibold text-text shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">Daily Totals</td>
-                    <td className="p-3 border-t-2 border-r border-border min-w-[70px] md:min-w-[80px] md:sticky md:left-[240px] z-30 bg-surface text-center text-muted text-xs font-medium">All</td>
-                    {days.map(d => {
-                       const val = dailyTotals.daily[d]
-                       return (
-                         <td key={d} className="p-2 text-center border-t-2 border-r border-border/30 last:border-r-0 font-semibold text-[12px] bg-black/[0.01]">
-                           {val > 0 ? <span className="text-accent">{val}</span> : <span className="text-muted/30">-</span>}
-                         </td>
-                       )
-                    })}
-                    <td className="p-3 border-t-2 border-l border-border min-w-[70px] md:min-w-[80px] md:sticky md:right-0 z-20 bg-accent text-white text-center font-bold shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.05)]">
-                      {dailyTotals.grand}
-                    </td>
-                  </tr>
-                </>
-              )}
-            </tbody>
-          </table>
+                  </>
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
     </div>

@@ -10,6 +10,7 @@ let storedVariants: unknown[] = [];
 let variantPatches: Record<string, unknown>[] = [];
 let productPatches: Record<string, unknown>[] = [];
 let deleteRequests: string[] = [];
+let eventGetUrls: string[] = [];
 
 export function getVariantPatches(): Record<string, unknown>[] {
   return variantPatches;
@@ -23,10 +24,16 @@ export function getDeleteRequests(): string[] {
   return deleteRequests;
 }
 
+/** Raw URLs of every GET /inventory_events, in order. */
+export function getEventGetUrls(): string[] {
+  return eventGetUrls;
+}
+
 export function clearRequestLog(): void {
   variantPatches = [];
   productPatches = [];
   deleteRequests = [];
+  eventGetUrls = [];
 }
 
 export function getStoredEvents(): unknown[] {
@@ -83,7 +90,10 @@ const baseSuccessHandlers = [
   }),
 
   // GET /inventory_events — list events
-  http.get("*/inventory_events", () => {
+  http.get("*/inventory_events", ({ request }) => {
+    // The mock returns the whole table regardless of the `created_at` filter;
+    // the URL itself is what the incremental-pull tests assert on.
+    eventGetUrls.push(request.url);
     return HttpResponse.json(storedEvents, { status: 200 });
   }),
 

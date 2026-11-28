@@ -9,6 +9,7 @@ import type {
   Variant,
   InventoryEvent,
   SyncQueueItem,
+  SyncMeta,
   VariantPatch,
 } from "./models";
 import { assertValidEvent } from "./validators";
@@ -35,6 +36,7 @@ class InventoryDB extends Dexie {
   variants!: Table<Variant, string>;
   inventory_events!: Table<InventoryEvent, string>;
   sync_queue!: Table<SyncQueueItem, number>;
+  sync_meta!: Table<SyncMeta, string>;
 
   constructor() {
     super("AnaClothingInventory");
@@ -44,6 +46,20 @@ class InventoryDB extends Dexie {
       variants: "id, product_id, sku",
       inventory_events: "id, variant_id, created_at, type",
       sync_queue: "++id, status, created_at",
+    });
+
+    // v3 — additive only: no row is rewritten, no data is dropped.
+    //   [type+created_at]       Ledger/History range reads stop scanning every
+    //                           event of a type before filtering by date.
+    //   [variant_id+created_at] Per-variant history pages in one index range.
+    //   sync_meta               Incremental pull watermark (see sync-watermark).
+    this.version(3).stores({
+      products: "id, created_at",
+      variants: "id, product_id, sku",
+      inventory_events:
+        "id, variant_id, created_at, type, [type+created_at], [variant_id+created_at]",
+      sync_queue: "++id, status, created_at",
+      sync_meta: "key",
     });
   }
 }

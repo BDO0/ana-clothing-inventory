@@ -99,6 +99,7 @@ export async function resetDatabase(): Promise<void> {
     db.products.clear(),
     db.variants.clear(),
     db.sync_queue.clear(),
+    db.sync_meta.clear(),
   ]);
 }
 

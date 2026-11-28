@@ -33,6 +33,11 @@ import {
 } from "./supabase-client";
 import { dispatchSyncPulled } from "./sync-events";
 import {
+  clearEventWatermark,
+  getPullSince,
+  setEventWatermark,
+} from "./sync-watermark";
+import {
   recordPullFailure,
   recordPullSkipped,
   recordPullSuccess,
@@ -78,6 +83,18 @@ export class SyncEngine {
   private _syncing = false; // mutex: only one processQueue at a time
   private _pullInFlight: Promise<PullResult> | null = null; // dedupes concurrent pulls
   private lastBootstrapAt = 0;
+  /**
+   * True when the next pull must ignore the watermark: first pull of the app
+   * session, after sign-in, or after an explicit "Resync from cloud".
+   *
+   * Why a full pull is still needed: `created_at` is the time the movement
+   * HAPPENED on whichever phone recorded it, not the time it reached the
+   * server. A device that was offline for a week uploads week-old events, and a
+   * pure "created_at >= watermark" query would never see them again. One full
+   * pull per launch (plus the manual resync) closes that hole, while the 30s
+   * timer stays incremental.
+   */
+  private needsFullPull = true;
 
   private constructor(config: SyncConfig = {}) {
     this.config = {
@@ -267,8 +284,11 @@ export class SyncEngine {
    * (e.g. a 500 on `variants`), so a single bad endpoint left the device stale
    * with nothing merged. With `allSettled` the healthy data still lands locally
    * while the failure is still reported loudly.
+   *
+   * `since` bounds the events request to the incremental window; products and
+   * variants are small and are always read in full.
    */
-  private async fetchAllTables(): Promise<{
+  private async fetchAllTables(since?: number): Promise<{
     productDTOs: ProductDTO[];
     variantDTOs: VariantDTO[];
     eventDTOs: InventoryEventDTO[];
@@ -277,7 +297,7 @@ export class SyncEngine {
     const results = await Promise.allSettled([
       this.client.getProducts(),
       this.client.getVariants(),
-      this.client.getEvents(),
+      this.client.getEvents(since === undefined ? {} : { since }),
     ]);
     const errors: string[] = [];
 
@@ -331,6 +351,12 @@ export class SyncEngine {
 
       await hydrateDatabase(products, variants, events);
 
+      // Everything in the cloud is local now — remember the newest event so the
+      // first incremental pull does not download the same table again.
+      let newest = 0;
+      for (const event of events) if (event.created_at > newest) newest = event.created_at;
+      if (newest > 0) await setEventWatermark(Math.min(newest, Date.now()));
+
       logger.log(`[Sync] Hydration complete: ${products.length} products, ${variants.length} variants, ${events.length} events`);
     } catch (err) {
       logger.error("[Sync] Hydration failed:", err);
@@ -371,18 +397,70 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * Full re-download of the cloud event log.
+   *
+   * The incremental pull only asks for events newer than the watermark. If a
+   * device ever missed rows (cleared storage, a merge that failed halfway, a
+   * clock that ran ahead) nothing would ever bring them back. This drops the
+   * watermark and pulls everything once. Safe to repeat: mergeFromCloud only
+   * inserts events whose id is missing, so it cannot duplicate rows.
+   */
+  async resyncFromCloud(): Promise<PullResult> {
+    if (!this.isConfigured()) return { ok: false, reason: "NOT_CONFIGURED" };
+
+    // Let an in-flight pull finish first — joining it would mean the cleared
+    // watermark only takes effect on some later tick.
+    if (this._pullInFlight) {
+      try {
+        await this._pullInFlight;
+      } catch {
+        // Its failure is already recorded; the full pull below will retry.
+      }
+    }
+
+    await clearEventWatermark();
+    this.needsFullPull = true;
+    logger.log("[Sync] Full re-sync requested — watermark cleared");
+    return this.pullFromCloud();
+  }
+
   private async _doPull(): Promise<PullResult> {
     try {
-      const { productDTOs, variantDTOs, eventDTOs, errors } = await this.fetchAllTables();
+      const { mergeFromCloud, isDatabaseEmpty } = await import("../db/database");
+
+      // A wiped database is not "up to date": it must re-download everything,
+      // otherwise the watermark would hide the entire history forever.
+      const fullPull = this.needsFullPull || (await isDatabaseEmpty());
+      if (fullPull) await clearEventWatermark();
+      const since = fullPull ? undefined : await getPullSince();
+
+      const { productDTOs, variantDTOs, eventDTOs, errors } = await this.fetchAllTables(since);
       // Nothing at all came back → the whole pull is broken.
       if (errors.length === 3) throw new Error(errors.join("; "));
 
-      const { mergeFromCloud } = await import("../db/database");
       const products = productDTOs.map(fromProductDTO);
       const variants = variantDTOs.map(fromVariantDTO);
       const events = eventDTOs.map(fromEventDTO);
 
       const merged = await mergeFromCloud(products, variants, events);
+
+      // Advance the watermark only if the events table answered. A failed
+      // events request must not move the mark forward, or those rows are lost.
+      const eventsFailed = errors.some((message) => message.startsWith("events:"));
+      // The session's full pull is done — later ticks can use the cursor. A
+      // failed events request keeps it armed so the next tick retries in full.
+      if (!eventsFailed) this.needsFullPull = false;
+      if (!eventsFailed && events.length > 0) {
+        let newest = 0;
+        for (const event of events) {
+          if (event.created_at > newest) newest = event.created_at;
+        }
+        // A device with a fast clock could otherwise write a watermark in the
+        // future and never see another event again.
+        await setEventWatermark(Math.min(newest, Date.now()));
+      }
+
       const counts = {
         products: products.length,
         variants: variants.length,
@@ -445,6 +523,9 @@ export class SyncEngine {
 
     logger.log("[Sync] Bootstrapping sync for the current session...");
     try {
+      // A sign-in can mean a different account or a long time away: read the
+      // cloud in full before trusting the incremental cursor.
+      this.needsFullPull = true;
       await this.hydrate();
       await this.pullFromCloud();
     } finally {

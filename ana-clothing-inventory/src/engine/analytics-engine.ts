@@ -3,7 +3,7 @@
 // All data comes from inventory_events via the engine layer.
 
 import { db } from "../db/database";
-import { getStock } from "./stock-engine";
+import { getStockMap } from "./stock-engine";
 import { getAllProducts, getAllVariants } from "./queries";
 
 // -----------------------------------------------------------------------
@@ -115,26 +115,26 @@ const LOW_STOCK_THRESHOLD = 5;
 
 /**
  * Get a snapshot of current inventory levels across all variants.
- * Uses getStock() from stock-engine for consistency.
+ * Reads every event once via getStockMap() — the previous implementation ran
+ * getStock() per variant, i.e. one table scan per variant.
  */
 export async function getStockSummary(): Promise<StockSummary> {
-  const [products, variants] = await Promise.all([
+  const [products, variants, stockMap] = await Promise.all([
     getAllProducts(),
     getAllVariants(),
-  ]);
+    getStockMap(),
+  ])
 
-  const stockResults = await Promise.all(
-    variants.map(async (v) => ({
-      variantId: v.id,
-      stock: await getStock(v.id),
-    }))
-  );
+  let totalStock = 0;
+  let lowStockItems = 0;
+  let outOfStockItems = 0;
 
-  const totalStock = stockResults.reduce((sum, r) => sum + r.stock, 0);
-  const lowStockItems = stockResults.filter(
-    (r) => r.stock > 0 && r.stock < LOW_STOCK_THRESHOLD
-  ).length;
-  const outOfStockItems = stockResults.filter((r) => r.stock <= 0).length;
+  for (const variant of variants) {
+    const stock = stockMap.get(variant.id) ?? 0;
+    totalStock += stock;
+    if (stock > 0 && stock < LOW_STOCK_THRESHOLD) lowStockItems += 1;
+    if (stock <= 0) outOfStockItems += 1;
+  }
 
   return {
     totalProducts: products.length,

@@ -234,11 +234,19 @@ export class SupabaseClient {
 
   /**
    * GET events from Supabase.
+   *
+   * `since` bounds the request to events at/after that timestamp so a routine
+   * pull stops downloading the whole table. `variantId` narrows it further.
    */
-  async getEvents(variantId?: string): Promise<InventoryEventDTO[]> {
+  async getEvents(
+    options: { variantId?: string; since?: number } = {}
+  ): Promise<InventoryEventDTO[]> {
     let query = "select=id,variant_id,type,quantity,reference,note,created_at,synced,user_id&order=created_at.asc";
-    if (variantId) {
-      query += `&variant_id=eq.${encodeURIComponent(variantId)}`;
+    if (options.variantId) {
+      query += `&variant_id=eq.${encodeURIComponent(options.variantId)}`;
+    }
+    if (options.since !== undefined) {
+      query += `&created_at=gte.${encodeURIComponent(new Date(options.since).toISOString())}`;
     }
     return this.getCollection<InventoryEventDTO>("inventory_events", query);
   }

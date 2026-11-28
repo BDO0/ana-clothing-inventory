@@ -9,6 +9,7 @@ import {
   type BusinessOverview,
 } from "../engine/report-engine"
 import { onSyncPulled } from "../sync/sync-events"
+import { downloadCsv, type CsvCell } from "../lib/csv"
 import Card from "../ui/components/Card"
 import StatCard from "../ui/components/StatCard"
 import { Button } from "@/components/ui/button"
@@ -84,43 +85,30 @@ export default function Reports() {
     setLoading(false)
   }
 
-  function downloadCSV(filename: string, rows: string[][]) {
-    const csvContent = rows.map(e => e.join(",")).join("\n")
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement("a")
-    link.setAttribute("href", url)
-    link.setAttribute("download", filename)
-    link.style.visibility = "hidden"
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-  }
-
   function exportInventoryCSV() {
     if (!inventory) return
-    const rows = [["Product Name", "Size", "Color", "SKU", "Stock"]]
+    const rows: CsvCell[][] = [["Product Name", "Size", "Color", "SKU", "Stock"]]
     for (const item of inventory.items) {
       for (const v of item.variants) {
         rows.push([
-          `"${item.productName.replace(/"/g, '""')}"`,
-          `"${(v.size || "N/A").replace(/"/g, '""')}"`,
-          `"${(v.color || "N/A").replace(/"/g, '""')}"`,
-          `"${(v.sku || "N/A").replace(/"/g, '""')}"`,
-          v.stock.toString()
+          item.productName,
+          v.size || "N/A",
+          v.color || "N/A",
+          v.sku || "N/A",
+          v.stock,
         ])
       }
     }
-    downloadCSV(`inventory_report_${new Date().toISOString().slice(0, 10)}.csv`, rows)
+    downloadCsv(`inventory_report_${new Date().toISOString().slice(0, 10)}.csv`, rows)
   }
 
   function exportSalesCSV() {
     if (!sales) return
-    const rows = [["Date", "Total Quantity", "Transactions"]]
+    const rows: CsvCell[][] = [["Date", "Total Quantity", "Transactions"]]
     for (const day of sales.days) {
-      rows.push([day.date, day.totalQuantity.toString(), day.transactions.toString()])
+      rows.push([day.date, day.totalQuantity, day.transactions])
     }
-    downloadCSV(`sales_report_${sales.startDate}_to_${sales.endDate}.csv`, rows)
+    downloadCsv(`sales_report_${sales.startDate}_to_${sales.endDate}.csv`, rows)
   }
 
   return (

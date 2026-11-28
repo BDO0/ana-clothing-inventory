@@ -55,6 +55,16 @@ export type VariantPatchField = (typeof VARIANT_PATCH_FIELDS)[number];
 /** Partial variant update — only the keys the user actually changed. */
 export type VariantPatch = { id: string } & Partial<Record<VariantPatchField, string | null>>;
 
+/**
+ * Local key/value bag for sync bookkeeping — currently the event pull
+ * watermark, so a pull can ask for "everything since X" instead of re-reading
+ * the whole cloud table every 30 seconds. Never sent to the server.
+ */
+export interface SyncMeta {
+  key: string;
+  value: string;
+}
+
 export interface SyncQueueItem {
   id?: number;
   type:
