@@ -3,9 +3,73 @@
 // Local IndexedDB ALWAYS wins. Supabase is reference only.
 
 import { getFailedItems, resetFailedItem } from "./sync-queue";
-import { db } from "../db/database";
+import { db, isSupabaseConfigured } from "../db/database";
 
 const RECOVERY_AGE_MS = 10 * 60 * 1000; // 10 minutes
+
+/**
+ * Re-queue local events that are marked `synced: false` but have NO queue row.
+ *
+ * Those writes were saved to IndexedDB and then lost their outbound copy (the
+ * app was closed between the two writes, or a queue row was discarded). Nothing
+ * would ever push them: the engine only looks at the queue, so the event stayed
+ * local-only forever while the device happily displayed it. That is a silent
+ * divergence between two devices, which is exactly what this pass is about.
+ *
+ * Local-only — no network round trip. Returns how many rows were re-queued.
+ */
+export async function requeueOrphanedEvents(): Promise<number> {
+  if (!isSupabaseConfigured()) return 0;
+
+  const unsynced = await db.inventory_events.filter((e) => !e.synced).toArray();
+  if (unsynced.length === 0) return 0;
+
+  const queuedIds = new Set(
+    (await db.sync_queue.toArray())
+      .filter((item) => item.type === "EVENT")
+      .map((item) => (item.payload as { id?: string } | undefined)?.id)
+      .filter((id): id is string => typeof id === "string")
+  );
+
+  const orphans = unsynced.filter((e) => !queuedIds.has(e.id));
+  if (orphans.length === 0) return 0;
+
+  await db.sync_queue.bulkAdd(
+    orphans.map((event) => ({
+      type: "EVENT" as const,
+      payload: event,
+      status: "PENDING" as const,
+      retries: 0,
+      created_at: Date.now(),
+    }))
+  );
+
+  console.log(`[Recovery] Re-queued ${orphans.length} local event(s) missing from the queue`);
+  return orphans.length;
+}
+
+/**
+ * Force-retry every FAILED queue item right now.
+ *
+ * This is the user-facing "Retry" action: unlike retryFailedEvents(), the
+ * 10-minute age gate is skipped on purpose, because someone clicking Retry has
+ * already decided the failure is worth another attempt.
+ */
+export async function retryAllFailedItems(): Promise<number> {
+  const failed = await getFailedItems();
+  for (const item of failed) {
+    if (item.id !== undefined) await resetFailedItem(item.id);
+  }
+  if (failed.length > 0) {
+    console.log(`[Recovery] Re-queued ${failed.length} FAILED item(s) for another attempt`);
+  }
+  return failed.length;
+}
+
+/** Force-retry one specific queue item (per-row Retry in the UI). */
+export async function retryFailedItem(queueId: number): Promise<void> {
+  await resetFailedItem(queueId);
+}
 
 /**
  * Retry all FAILED events that are older than RECOVERY_AGE_MS.

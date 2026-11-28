@@ -71,7 +71,7 @@ export async function markFailed(
     await db.sync_queue.update(queueId, {
       status: "FAILED",
       retries,
-      ...(errorMsg && { error_msg: errorMsg } as any)
+      ...(errorMsg ? { error_msg: errorMsg } : {}),
     });
     return;
   }
@@ -80,7 +80,7 @@ export async function markFailed(
   await db.sync_queue.update(queueId, {
     status: retries >= MAX_RETRIES ? "FAILED" : "PENDING",
     retries,
-    ...(errorMsg && { error_msg: errorMsg } as any)
+    ...(errorMsg ? { error_msg: errorMsg } : {}),
   });
 }
 
@@ -92,6 +92,17 @@ export async function getFailedItems(): Promise<SyncQueueItem[]> {
     .where("status")
     .equals("FAILED")
     .sortBy("created_at");
+}
+
+/**
+ * Delete a queue row without sending it anywhere.
+ *
+ * Used only for legacy hard-delete rows (PRODUCT_DELETE / VARIANT_DELETE) that
+ * an older build queued. Archiving replaced deletes, and a shared ledger must
+ * never be destroyed by a stale queue item, so those rows are dropped locally.
+ */
+export async function discardQueueItem(queueId: number): Promise<void> {
+  await db.sync_queue.delete(queueId);
 }
 
 /**

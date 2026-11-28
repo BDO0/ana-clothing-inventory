@@ -10,6 +10,12 @@ export interface Product {
   description?: string;
   created_at: number;
   synced?: boolean;
+  /**
+   * Local-only soft delete. Archiving hides the product in the UI but keeps its
+   * variants and the whole inventory ledger intact, so stock history is never
+   * destroyed. Deliberately NOT a server column and NOT part of the DTO.
+   */
+  archived?: boolean;
 }
 
 export interface Variant {
@@ -20,6 +26,8 @@ export interface Variant {
   sku?: string;
   barcode?: string;
   synced?: boolean;
+  /** Local-only soft delete — see Product.archived. */
+  archived?: boolean;
 }
 
 export interface InventoryEvent {
@@ -36,11 +44,36 @@ export interface InventoryEvent {
 
 export type SyncStatus = "PENDING" | "SYNCED" | "FAILED";
 
+/**
+ * Variant fields that can be edited and therefore patched remotely.
+ * `undefined` in a patch = "leave the column alone", `null` = "clear it".
+ */
+export const VARIANT_PATCH_FIELDS = ["size", "color", "sku", "barcode"] as const;
+
+export type VariantPatchField = (typeof VARIANT_PATCH_FIELDS)[number];
+
+/** Partial variant update — only the keys the user actually changed. */
+export type VariantPatch = { id: string } & Partial<Record<VariantPatchField, string | null>>;
+
 export interface SyncQueueItem {
   id?: number;
-  type: "EVENT" | "PRODUCT" | "PRODUCT_UPDATE" | "PRODUCT_DELETE" | "VARIANT" | "VARIANT_UPDATE" | "VARIANT_DELETE";
+  type:
+    | "EVENT"
+    | "PRODUCT"
+    | "PRODUCT_UPDATE"
+    | "VARIANT"
+    | "VARIANT_UPDATE"
+    /**
+     * @deprecated Legacy hard-delete rows. Products/variants are archived now,
+     * so these are discarded (never sent) when they turn up in an old queue.
+     */
+    | "PRODUCT_DELETE"
+    /** @deprecated See PRODUCT_DELETE. */
+    | "VARIANT_DELETE";
   payload: unknown;
   status: SyncStatus;
   retries: number;
   created_at: number;
+  /** Last error returned by the server — shown in the sync chip tooltip. */
+  error_msg?: string;
 }

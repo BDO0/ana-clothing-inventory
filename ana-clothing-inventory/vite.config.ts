@@ -4,8 +4,17 @@ import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 
+// Build identifier stamped into the bundle. The Topbar shows it, so "is this
+// phone running the fixed build or a stale PWA cache?" is answerable at a glance
+// instead of by guesswork.
+const BUILD_ID =
+  process.env.VITE_BUILD_ID || new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
+
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    'import.meta.env.VITE_BUILD_ID': JSON.stringify(BUILD_ID),
+  },
   server: {
     port: 5174,
   },

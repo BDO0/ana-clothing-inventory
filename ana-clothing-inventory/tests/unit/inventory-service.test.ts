@@ -1,7 +1,7 @@
 // Unit tests for inventory-service.ts — stockIn and recordSale
 import { describe, it, expect, beforeEach } from "vitest";
-import { stockIn, recordSale } from "../../src/engine/inventory-service";
-import { appendEvent, db, addProduct, addVariant } from "../../src/db/database";
+import { stockIn, recordSale, recordAdjustment } from "../../src/engine/inventory-service";
+import { db, addProduct, addVariant } from "../../src/db/database";
 import { getStock } from "../../src/engine/stock-engine";
 import { resetDatabase } from "../utils/testHelpers";
 
@@ -43,10 +43,53 @@ describe("inventory-service — stockIn", () => {
   it("should append to sync_queue as PENDING", async () => {
     await stockIn(variantId, 10);
 
-    const queue = await db.sync_queue.toArray();
+    // Scope to EVENT rows: creating the product/variant also queues its own
+    // PRODUCT_CREATE / VARIANT_CREATE item once sync is configured.
+    const queue = (await db.sync_queue.toArray()).filter((q) => q.type === "EVENT");
     expect(queue).toHaveLength(1);
     expect(queue[0].status).toBe("PENDING");
-    expect(queue[0].type).toBe("EVENT");
+    expect((queue[0].payload as { id: string }).id).toBe(
+      (await db.inventory_events.where("variant_id").equals(variantId).first())!.id
+    );
+  });
+});
+
+describe("inventory-service — recordAdjustment", () => {
+  let variantId: string;
+
+  beforeEach(async () => {
+    await resetDatabase();
+    const productId = await addProduct({ name: "Test Product" });
+    variantId = await addVariant({ product_id: productId, size: "M", sku: "TST-ADJ" });
+    await stockIn(variantId, 10, "Initial");
+  });
+
+  it("should SUBTRACT stock for a positive ADJUSTMENT", async () => {
+    await recordAdjustment(variantId, 4, "Shrinkage");
+
+    expect(await getStock(variantId)).toBe(6);
+
+    const events = await db.inventory_events.where("variant_id").equals(variantId).toArray();
+    const adj = events.find((e) => e.type === "ADJUSTMENT")!;
+    expect(adj.quantity).toBe(4);
+  });
+
+  it("should reject a negative quantity (regression: 'Remove' used to pass -N)", async () => {
+    await expect(recordAdjustment(variantId, -4)).rejects.toThrow(/positive whole number/);
+    expect(await getStock(variantId)).toBe(10);
+    expect(await db.inventory_events.where("variant_id").equals(variantId).count()).toBe(1);
+  });
+
+  it("should reject a zero quantity", async () => {
+    await expect(recordAdjustment(variantId, 0)).rejects.toThrow(/positive whole number/);
+  });
+
+  it("should reject a fractional quantity", async () => {
+    await expect(recordAdjustment(variantId, 2.5)).rejects.toThrow(/positive whole number/);
+  });
+
+  it("should throw if variant does not exist", async () => {
+    await expect(recordAdjustment("nonexistent-variant", 1)).rejects.toThrow("Variant not found");
   });
 });
 
@@ -92,8 +135,10 @@ describe("inventory-service — recordSale", () => {
   it("should append to sync_queue as PENDING", async () => {
     await recordSale(variantId, 5);
 
-    const queue = await db.sync_queue.toArray();
-    expect(queue).toHaveLength(2); // one for stockIn, one for sale
+    // Two EVENT rows: the stockIn in beforeEach + this sale.
+    const queue = (await db.sync_queue.toArray()).filter((q) => q.type === "EVENT");
+    expect(queue).toHaveLength(2);
     expect(queue[1].status).toBe("PENDING");
+    expect((queue[1].payload as { type?: string }).type).toBe("SALE");
   });
 });

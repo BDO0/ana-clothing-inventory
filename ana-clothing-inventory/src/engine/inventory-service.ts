@@ -100,8 +100,10 @@ export async function recordReturn(
 }
 
 /**
- * Record an ADJUSTMENT event — adds or removes inventory for corrections.
- * Quantity can be positive (add) or negative (remove). Cannot be 0.
+ * Record an ADJUSTMENT event — removes inventory for a correction (shrinkage,
+ * damage, cycle-count write-off). ADJUSTMENT is SUBTRACTIVE: `getStock()` does
+ * `stock -= quantity`, so the quantity must always be a positive magnitude.
+ * To add stock use `stockIn()` (STOCK_IN is additive).
  * Validates variant exists.
  */
 export async function recordAdjustment(
@@ -110,8 +112,14 @@ export async function recordAdjustment(
   note?: string,
   reference?: string
 ): Promise<void> {
-  if (quantity === 0) {
-    throw new Error("Quantity must not be 0");
+  // A negative quantity used to slip through here, get rejected by the
+  // validators (quantity > 0) and vanish without a trace — "Remove" in the UI
+  // silently wrote nothing. Rejecting it here keeps the two event types
+  // unidirectional and impossible to invert by accident.
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    throw new Error(
+      "Adjustment quantity must be a positive whole number — use stockIn() to add stock"
+    );
   }
 
   const variant = await db.variants.get(variant_id);

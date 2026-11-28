@@ -1,6 +1,6 @@
 // UI tests — Stock In page with React Testing Library
 import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import StockIn from "../../src/pages/StockIn";
 import { createProduct, createVariant } from "../../src/engine/product-service";

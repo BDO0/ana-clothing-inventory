@@ -166,86 +166,32 @@ export class SupabaseClient {
   }
 
   /**
-   * DELETE a single product from Supabase.
+   * PATCH a single variant in Supabase with a PARTIAL body.
+   *
+   * Only the keys present in `patch` are written; absent columns are left as
+   * they are on the server. That is what stops a stale device from reverting
+   * the other phone's edits.
    */
-  async deleteProduct(id: string): Promise<SupabaseResponse> {
+  async patchVariant(patch: import("./dto").VariantPatchDTO): Promise<SupabaseResponse> {
     try {
-      const url = `${this.getTableEndpoint("products")}?id=eq.${id}`;
-      const response = await fetch(url, {
-        method: "DELETE",
-        headers: this.headers(),
-      });
-      if (!response.ok) return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: response.statusText };
-      return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
-    } catch (err) {
-      return { ok: false, errorType: "NETWORK", status: 0, statusText: err instanceof Error ? err.message : "Unknown network error" };
-    }
-  }
-
-  /**
-   * PATCH a single variant in Supabase.
-   */
-  async patchVariant(variant: import("./dto").VariantDTO): Promise<SupabaseResponse> {
-    try {
-      const url = `${this.getTableEndpoint("variants")}?id=eq.${variant.id}`;
+      const url = `${this.getTableEndpoint("variants")}?id=eq.${patch.id}`;
       const response = await fetch(url, {
         method: "PATCH",
         headers: this.headers(),
-        body: JSON.stringify(variant),
+        body: JSON.stringify(patch),
       });
-      if (!response.ok) return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: response.statusText };
-      return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
-    } catch (err) {
-      return { ok: false, errorType: "NETWORK", status: 0, statusText: err instanceof Error ? err.message : "Unknown network error" };
-    }
-  }
-
-  /**
-   * DELETE a single variant from Supabase.
-   */
-  async deleteVariant(id: string): Promise<SupabaseResponse> {
-    try {
-      const url = `${this.getTableEndpoint("variants")}?id=eq.${id}`;
-      const response = await fetch(url, {
-        method: "DELETE",
-        headers: this.headers(),
-      });
-      if (!response.ok) return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: response.statusText };
-      return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
-    } catch (err) {
-      return { ok: false, errorType: "NETWORK", status: 0, statusText: err instanceof Error ? err.message : "Unknown network error" };
-    }
-  }
-
-  /**
-   * POST multiple events as a batch to Supabase.
-   * All events in a single request succeed or fail atomically.
-   */
-  async postEvents(events: InventoryEventDTO[]): Promise<SupabaseResponse> {
-    try {
-      const response = await fetch(this.getEndpoint(), {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(events),
-      });
-
       if (!response.ok) {
+        const bodyText = await response.text().catch(() => "");
         return {
           ok: false,
           errorType: classifyError(response.status, response.statusText),
           status: response.status,
-          statusText: response.statusText,
+          statusText: `${response.statusText}${bodyText ? ` | ${bodyText}` : ""}`,
         };
       }
-
       return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
     } catch (err) {
-      return {
-        ok: false,
-        errorType: "NETWORK",
-        status: 0,
-        statusText: err instanceof Error ? err.message : "Unknown network error",
-      };
+      return { ok: false, errorType: "NETWORK", status: 0, statusText: err instanceof Error ? err.message : "Unknown network error" };
     }
   }
 
@@ -290,7 +236,7 @@ export class SupabaseClient {
    * GET events from Supabase.
    */
   async getEvents(variantId?: string): Promise<InventoryEventDTO[]> {
-    let query = "select=id,variant_id,type,quantity,reference,note,created_at,synced&order=created_at.asc";
+    let query = "select=id,variant_id,type,quantity,reference,note,created_at,synced,user_id&order=created_at.asc";
     if (variantId) {
       query += `&variant_id=eq.${encodeURIComponent(variantId)}`;
     }

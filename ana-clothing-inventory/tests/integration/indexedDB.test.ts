@@ -44,10 +44,14 @@ describe("IndexedDB — event persistence", () => {
   it("should store unsynced events in sync_queue", async () => {
     await appendEvent(createStockInEvent(variantId, 10));
 
-    const pendingItems = await getPendingItems();
+    // Scope to EVENT rows: the product/variant created in beforeEach queue
+    // their own PRODUCT_CREATE / VARIANT_CREATE items once sync is configured.
+    const pendingItems = (await getPendingItems()).filter((i) => i.type === "EVENT");
     expect(pendingItems).toHaveLength(1);
     expect(pendingItems[0].status).toBe("PENDING");
-    expect(pendingItems[0].type).toBe("EVENT");
+    expect((pendingItems[0].payload as { id: string }).id).toBe(
+      (await db.inventory_events.where("variant_id").equals(variantId).first())!.id
+    );
   });
 
   it("should track sync queue statistics", async () => {
@@ -55,7 +59,10 @@ describe("IndexedDB — event persistence", () => {
     await appendEvent(createSaleEvent(variantId, 3));
 
     const stats = await getQueueStats();
-    expect(stats.pending).toBe(2);
+    const eventRows = (await db.sync_queue.toArray()).filter((i) => i.type === "EVENT");
+    expect(eventRows).toHaveLength(2);
+    expect(eventRows.every((i) => i.status === "PENDING")).toBe(true);
+    expect(stats.pending).toBeGreaterThanOrEqual(2);
     expect(stats.synced).toBe(0);
     expect(stats.failed).toBe(0);
   });

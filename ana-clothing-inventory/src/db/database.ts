@@ -3,11 +3,13 @@
 
 import Dexie, { type Table } from "dexie";
 import { v4 as uuid } from "uuid";
+import { VARIANT_PATCH_FIELDS } from "./models";
 import type {
   Product,
   Variant,
   InventoryEvent,
   SyncQueueItem,
+  VariantPatch,
 } from "./models";
 import { assertValidEvent } from "./validators";
 import { getCurrentUserId } from "../auth/auth-service";
@@ -132,6 +134,15 @@ function sameVariant(a: Variant, b: Variant): boolean {
 }
 
 /**
+ * The `archived` flag is local-only (it has no server column), so it must be
+ * carried over from the local row onto every cloud copy — otherwise the next
+ * pull would silently un-archive everything.
+ */
+function keepArchived<T extends { archived?: boolean }>(remote: T, local: T | undefined): T {
+  return local?.archived ? { ...remote, archived: true } : remote;
+}
+
+/**
  * Merge remote data from Supabase into the local database using upsert (bulkPut).
  * This is safe to call at any time — it will NOT wipe local data.
  * Records from the cloud are marked synced=true.
@@ -200,8 +211,16 @@ export async function mergeFromCloud(
         .filter((e): e is NonNullable<typeof e> => !!e && e.synced === false)
         .map((e) => e.id);
 
-      if (productsToWrite.length > 0) await db.products.bulkPut(productsToWrite);
-      if (variantsToWrite.length > 0) await db.variants.bulkPut(variantsToWrite);
+      if (productsToWrite.length > 0) {
+        await db.products.bulkPut(
+          productsToWrite.map((p) => keepArchived(p, localProducts.get(p.id)))
+        );
+      }
+      if (variantsToWrite.length > 0) {
+        await db.variants.bulkPut(
+          variantsToWrite.map((v) => keepArchived(v, localVariants.get(v.id)))
+        );
+      }
       if (eventsToWrite.length > 0) await db.inventory_events.bulkPut(eventsToWrite);
       for (const id of staleFlags) {
         await db.inventory_events.update(id, { synced: true });
@@ -245,28 +264,6 @@ export async function appendEvent(
     // Push to Supabase immediately instead of waiting for the 30s timer
     triggerSync();
   }
-}
-
-/**
- * Clean up stale PENDING items from the sync queue.
- * Removes items older than `maxAgeMs` that were created when
- * Supabase was not configured but are now stuck.
- * Returns the number of deleted items.
- */
-export async function cleanStalePendingItems(
-  maxAgeMs: number = 7 * 24 * 60 * 60 * 1000 // 7 days
-): Promise<number> {
-  const cutoff = Date.now() - maxAgeMs;
-  const stale = await db.sync_queue
-    .where("status")
-    .equals("PENDING")
-    .filter((item) => item.created_at < cutoff)
-    .toArray();
-  const ids = stale.map((item) => item.id!);
-  if (ids.length > 0) {
-    await db.sync_queue.bulkDelete(ids);
-  }
-  return ids.length;
 }
 
 // ---------------------------------------------------------------
@@ -345,29 +342,19 @@ export async function updateProduct(id: string, updates: Partial<Omit<Product, "
   }
 }
 
-export async function deleteProduct(id: string): Promise<void> {
-  await db.transaction("rw", db.products, db.variants, db.inventory_events, async () => {
-    const variants = await db.variants.where({ product_id: id }).toArray();
-    const variantIds = variants.map(v => v.id);
-    
-    // Cascade delete locally
-    if (variantIds.length > 0) {
-      await db.inventory_events.where("variant_id").anyOf(variantIds).delete();
-      await db.variants.bulkDelete(variantIds);
-    }
-    await db.products.delete(id);
-  });
-
-  if (_supabaseConfigured) {
-    await db.sync_queue.add({
-      type: "PRODUCT_DELETE",
-      payload: id,
-      status: "PENDING",
-      retries: 0,
-      created_at: Date.now(),
-    });
-    triggerSync();
-  }
+/**
+ * Archive (or restore) a product. This is the ONLY way to retire a product:
+ * a hard delete cascaded through variants and the inventory ledger, which is
+ * append-only and shared with every device.
+ *
+ * Archiving is a local-only flag — it is deliberately not queued and does not
+ * touch `synced`, so it cannot fight the pull loop.
+ */
+export async function archiveProduct(id: string, archived: boolean = true): Promise<void> {
+  const product = await db.products.get(id);
+  if (!product) throw new Error("Product not found");
+  if (!!product.archived === archived) return;
+  await db.products.update(id, { archived });
 }
 
 export async function updateVariant(id: string, updates: Partial<Omit<Variant, "id" | "product_id">>): Promise<void> {
@@ -377,32 +364,43 @@ export async function updateVariant(id: string, updates: Partial<Omit<Variant, "
   const updated = { ...variant, ...updates, synced: false };
   await db.variants.put(updated);
 
-  if (_supabaseConfigured) {
-    await db.sync_queue.add({
-      type: "VARIANT_UPDATE",
-      payload: updated,
-      status: "PENDING",
-      retries: 0,
-      created_at: Date.now(),
-    });
-    triggerSync();
+  if (!_supabaseConfigured) return;
+
+  // Queue ONLY the fields the caller actually touched. Sending the whole row
+  // meant a device that edited one field wrote back every other field too,
+  // silently reverting concurrent edits made on the second phone.
+  const patch: VariantPatch = { id };
+  const normalise = (value: string | null | undefined): string | null =>
+    value === undefined || value === null || value === "" ? null : value;
+
+  for (const field of VARIANT_PATCH_FIELDS) {
+    if (!(field in updates)) continue;
+    const next = normalise(updates[field]);
+    if (next !== normalise(variant[field])) {
+      (patch as Record<string, string | null>)[field] = next;
+    }
   }
+
+  // Nothing server-visible changed (e.g. only `archived`) — no push needed.
+  if (Object.keys(patch).length === 1) return;
+
+  await db.sync_queue.add({
+    type: "VARIANT_UPDATE",
+    payload: patch,
+    status: "PENDING",
+    retries: 0,
+    created_at: Date.now(),
+  });
+  triggerSync();
 }
 
-export async function deleteVariant(id: string): Promise<void> {
-  await db.transaction("rw", db.variants, db.inventory_events, async () => {
-    await db.inventory_events.where({ variant_id: id }).delete();
-    await db.variants.delete(id);
-  });
-
-  if (_supabaseConfigured) {
-    await db.sync_queue.add({
-      type: "VARIANT_DELETE",
-      payload: id,
-      status: "PENDING",
-      retries: 0,
-      created_at: Date.now(),
-    });
-    triggerSync();
-  }
+/**
+ * Archive (or restore) a variant — see archiveProduct(). Never deletes the
+ * variant's events.
+ */
+export async function archiveVariant(id: string, archived: boolean = true): Promise<void> {
+  const variant = await db.variants.get(id);
+  if (!variant) throw new Error("Variant not found");
+  if (!!variant.archived === archived) return;
+  await db.variants.update(id, { archived });
 }

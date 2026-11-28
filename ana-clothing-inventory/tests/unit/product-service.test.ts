@@ -1,8 +1,7 @@
 // Unit tests for product-service.ts — createProduct and createVariant
 import { describe, it, expect, beforeEach } from "vitest";
 import { createProduct, createVariant } from "../../src/engine/product-service";
-import { db } from "../../src/db/database";
-import { getAllProducts, getAllVariants, getVariantsByProduct } from "../../src/engine/queries";
+import { getAllProducts, getVariantsByProduct } from "../../src/engine/queries";
 import { resetDatabase } from "../utils/testHelpers";
 
 describe("product-service — createProduct", () => {

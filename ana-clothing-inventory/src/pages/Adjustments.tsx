@@ -1,9 +1,9 @@
 // Adjustments — record inventory corrections (add or remove)
 import { useEffect, useState } from "react"
 import { SlidersHorizontal, Plus, Minus } from "lucide-react"
-import { getAllProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
+import { getSelectableProducts, getSelectableVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
-import { recordAdjustment } from "../engine/inventory-service"
+import { recordAdjustment, stockIn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
 import type { Product, Variant } from "../db/models"
 import Card from "../ui/components/Card"
@@ -29,13 +29,13 @@ export default function Adjustments() {
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState<{ qty?: string; variant?: string }>({})
 
-  useEffect(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }, [])
+  useEffect(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }, [])
   // Re-load whenever the sync engine pulls remote changes
-  useEffect(() => onSyncPulled(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }), [])
+  useEffect(() => onSyncPulled(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }), [])
 
   function onProductChange(id: string) {
     setPId(id); setVId(""); setCurrentStock(null); setErrors({})
-    if (id) { getVariantsByProduct(id).then(setVariants) } else setVariants([])
+    if (id) { getSelectableVariantsByProduct(id).then(setVariants) } else setVariants([])
   }
 
   function onVariantChange(id: string) {
@@ -56,10 +56,19 @@ export default function Adjustments() {
     setMessage(null)
     if (!validate()) return
     const q = parseInt(qty, 10)
-    const signedQty = direction === "add" ? q : -q
     try {
-      await recordAdjustment(vId, signedQty, note || undefined, ref || undefined)
-      setMessage({ type: "success", text: `✅ Adjustment of ${direction === "add" ? "+" : "-"}${q} units recorded.` })
+      // Two event types, one direction each — `getStock()` ADDS STOCK_IN and
+      // SUBTRACTS ADJUSTMENT. Sending a negative ADJUSTMENT for "remove" is
+      // rejected by the validators (quantity must be > 0) and silently dropped.
+      if (direction === "add") {
+        await stockIn(vId, q, note || undefined, ref || undefined)
+      } else {
+        await recordAdjustment(vId, q, note || undefined, ref || undefined)
+      }
+      setMessage({
+        type: "success",
+        text: `✅ ${direction === "add" ? "+" : "−"}${q} units ${direction === "add" ? "added to" : "removed from"} stock.`,
+      })
       const updated = await getStock(vId)
       setCurrentStock(updated)
       setQty(""); setNote(""); setRef(""); setPId(""); setVId(""); setVariants([]); setErrors({})
@@ -181,7 +190,7 @@ export default function Adjustments() {
               <div className="flex items-center gap-1.5 mb-2">
                 <SlidersHorizontal size={18} color={colors.accent} />
                 <span className="font-bold text-[15px]" style={{ color: direction === "add" ? colors.success : colors.error }}>
-                  {direction === "add" ? "+" : ""}{delta} ADJUSTMENT
+                  {direction === "add" ? "+" : ""}{delta} {direction === "add" ? "STOCK_IN" : "ADJUSTMENT"}
                 </span>
               </div>
               <div className="text-[13px] text-muted mb-2">

@@ -2,20 +2,17 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { syncEngine, SyncEngine } from "./sync/sync-engine";
-import { setSupabaseConfigured, cleanStalePendingItems } from "./db/database";
+import { setSupabaseConfigured } from "./db/database";
 import { setSyncConfig } from "./sync/sync-monitor";
 import { startRealtimeSync } from "./sync/realtime";
 import { logger } from "./lib/logger";
 import "./index.css";
 import App from "./App";
 
-// Clean up any stale PENDING items that may have accumulated
-// from previous sessions without Supabase configuration.
-cleanStalePendingItems().then((deleted) => {
-  if (deleted > 0) {
-    logger.log(`[App] Cleaned ${deleted} stale pending sync items`);
-  }
-});
+// Nothing is purged from the sync queue at boot any more. The old
+// `cleanStalePendingItems()` call deleted PENDING writes older than 7 days,
+// which silently threw away unsent inventory events on a device that had been
+// offline — the exact data the queue exists to protect.
 
 // Check if Supabase credentials are configured (e.g. via env vars or config).
 // Without configuration, sync engine will skip processing and we won't

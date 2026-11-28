@@ -3,6 +3,7 @@
 // Raw InventoryEvent objects are NEVER sent directly.
 
 import type { InventoryEvent } from "../db/models";
+import { VARIANT_PATCH_FIELDS } from "../db/models";
 
 /**
  * DTO structure that exactly matches the Supabase inventory_events table.
@@ -91,6 +92,33 @@ export function toVariantDTO(variant: import("../db/models").Variant): VariantDT
     sku: variant.sku || undefined,
     barcode: variant.barcode || undefined,
   };
+}
+
+/**
+ * Partial PATCH body for a variant.
+ * A key that is absent means "leave this column alone"; `null` clears it.
+ * Sending the full row instead made one device overwrite fields it never
+ * touched, reverting edits made concurrently on another phone.
+ */
+export interface VariantPatchDTO {
+  id: string;
+  size?: string | null;
+  color?: string | null;
+  sku?: string | null;
+  barcode?: string | null;
+}
+
+export function toVariantPatchDTO(
+  patch: import("../db/models").VariantPatch
+): VariantPatchDTO {
+  const dto: VariantPatchDTO = { id: patch.id };
+  const body = dto as unknown as Record<string, string | null>;
+  for (const field of VARIANT_PATCH_FIELDS) {
+    if (!(field in patch)) continue;
+    const value = patch[field];
+    if (value !== undefined) body[field] = value;
+  }
+  return dto;
 }
 
 /**

@@ -1,7 +1,7 @@
 // Stock In — step-flow form using shadcn components
 import { useEffect, useState } from "react"
 import { Check, PackagePlus, ScanLine } from "lucide-react"
-import { getAllProductsAlphabetical, getVariantsByProduct, getAllVariants } from "../engine/queries"
+import { getSelectableProducts, getSelectableVariantsByProduct, getAllVariants } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { stockIn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -31,17 +31,17 @@ export default function StockIn() {
 
   useEffect(() => { getAllVariants().then(setAllVariants) }, [])
 
-  useEffect(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }, [])
+  useEffect(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }, [])
 
   // Re-load product list whenever the sync engine pulls remote changes
   useEffect(() => onSyncPulled(() => {
-    getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) })
+    getSelectableProducts().then((all) => { setProducts(all); setLoading(false) })
     getAllVariants().then(setAllVariants)
   }), [])
 
   function onProductChange(id: string) {
     setPId(id); setVId(""); setCurrentStock(null); setErrors({})
-    if (id) { getVariantsByProduct(id).then(setVariants) } else setVariants([])
+    if (id) { getSelectableVariantsByProduct(id).then(setVariants) } else setVariants([])
   }
 
   function onVariantChange(id: string) {
@@ -87,7 +87,7 @@ export default function StockIn() {
       return
     }
     // Auto-select the product and variant
-    const variantList = await getVariantsByProduct(matched.product_id)
+    const variantList = await getSelectableVariantsByProduct(matched.product_id)
     setVariants(variantList)
     setPId(matched.product_id)
     setVId(matched.id)

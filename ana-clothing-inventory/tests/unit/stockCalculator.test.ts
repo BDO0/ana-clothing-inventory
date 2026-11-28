@@ -1,7 +1,7 @@
 // Unit tests for getStock() — stock computation from events via Dexie/IndexedDB
 import { describe, it, expect, beforeEach } from "vitest";
 import { getStock } from "../../src/engine/stock-engine";
-import { appendEvent, db } from "../../src/db/database";
+import { appendEvent } from "../../src/db/database";
 import {
   resetDatabase,
   createStockInEvent,

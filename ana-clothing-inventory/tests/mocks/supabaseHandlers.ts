@@ -6,6 +6,29 @@ let storedEvents: unknown[] = [];
 let storedProducts: unknown[] = [];
 let storedVariants: unknown[] = [];
 
+// Request log — lets tests assert what the engine actually sent.
+let variantPatches: Record<string, unknown>[] = [];
+let productPatches: Record<string, unknown>[] = [];
+let deleteRequests: string[] = [];
+
+export function getVariantPatches(): Record<string, unknown>[] {
+  return variantPatches;
+}
+
+export function getProductPatches(): Record<string, unknown>[] {
+  return productPatches;
+}
+
+export function getDeleteRequests(): string[] {
+  return deleteRequests;
+}
+
+export function clearRequestLog(): void {
+  variantPatches = [];
+  productPatches = [];
+  deleteRequests = [];
+}
+
 export function getStoredEvents(): unknown[] {
   return storedEvents;
 }
@@ -41,6 +64,7 @@ export function resetCloudData(): void {
   storedProducts = [];
   storedVariants = [];
   storedEvents = [];
+  clearRequestLog();
 }
 
 // Default success handlers
@@ -71,6 +95,32 @@ const baseSuccessHandlers = [
   // GET /variants — list variants (used by pullFromCloud)
   http.get("*/variants", () => {
     return HttpResponse.json(storedVariants, { status: 200 });
+  }),
+
+  // PATCH /variants — records the body so tests can assert partial updates
+  http.patch("*/variants", async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    variantPatches.push(body);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  // PATCH /products — records the body
+  http.patch("*/products", async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    productPatches.push(body);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  // DELETE /products and /variants — must never be called any more; recorded so
+  // a regression is visible instead of silently destroying shared history.
+  http.delete("*/products", ({ request }) => {
+    deleteRequests.push(request.url);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.delete("*/variants", ({ request }) => {
+    deleteRequests.push(request.url);
+    return new HttpResponse(null, { status: 204 });
   }),
 ];
 

@@ -11,15 +11,21 @@ import {
   markSynced,
   markFailed,
   pruneSyncedItems,
+  discardQueueItem,
 } from "./sync-queue";
 import {
   toDTO,
   toProductDTO,
   toVariantDTO,
+  toVariantPatchDTO,
   fromProductDTO,
   fromVariantDTO,
   fromEventDTO,
+  type ProductDTO,
+  type VariantDTO,
+  type InventoryEventDTO,
 } from "./dto";
+import type { VariantPatch } from "../db/models";
 import {
   SupabaseClient,
   type SupabaseResponse,
@@ -67,8 +73,6 @@ export class SyncEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private onlineHandler: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
-  private focusHandler: (() => void) | null = null;
-  private idleCallback: number | null = null;
   private running = false;
   private lastSyncTime = 0;
   private _syncing = false; // mutex: only one processQueue at a time
@@ -193,24 +197,27 @@ export class SyncEngine {
         if (!product) continue;
         entityId = product.id;
         response = await this.client.patchProduct(toProductDTO(product));
-      } else if (item.type === "PRODUCT_DELETE") {
-        entityId = item.payload as string;
-        if (!entityId) continue;
-        response = await this.client.deleteProduct(entityId);
+      } else if (item.type === "PRODUCT_DELETE" || item.type === "VARIANT_DELETE") {
+        // Legacy rows queued by a build that still hard-deleted. Replaying them
+        // would erase rows from a ledger shared by every device, and the product
+        // may since have been archived instead. Drop them and say so.
+        logger.warn(
+          `[Sync] Discarding legacy ${item.type} item #${item.id} — archiving replaced deletes`
+        );
+        await discardQueueItem(item.id!);
+        continue;
       } else if (item.type === "VARIANT") {
         const variant = item.payload as import("../db/models").Variant;
         if (!variant) continue;
         entityId = variant.id;
         response = await this.client.postVariant(toVariantDTO(variant));
       } else if (item.type === "VARIANT_UPDATE") {
-        const variant = item.payload as import("../db/models").Variant;
-        if (!variant) continue;
-        entityId = variant.id;
-        response = await this.client.patchVariant(toVariantDTO(variant));
-      } else if (item.type === "VARIANT_DELETE") {
-        entityId = item.payload as string;
-        if (!entityId) continue;
-        response = await this.client.deleteVariant(entityId);
+        // Partial patch: only the fields the user actually edited. Sending the
+        // whole row reverted concurrent edits made on the other device.
+        const patch = item.payload as VariantPatch;
+        if (!patch?.id) continue;
+        entityId = patch.id;
+        response = await this.client.patchVariant(toVariantPatchDTO(patch));
       } else if (item.type === "EVENT") {
         const event = getEventFromQueue(item);
         if (!event) {
@@ -254,6 +261,43 @@ export class SyncEngine {
   }
 
   /**
+   * Fetch the three tables independently.
+   *
+   * `Promise.all` discarded the tables that answered fine as soon as one failed
+   * (e.g. a 500 on `variants`), so a single bad endpoint left the device stale
+   * with nothing merged. With `allSettled` the healthy data still lands locally
+   * while the failure is still reported loudly.
+   */
+  private async fetchAllTables(): Promise<{
+    productDTOs: ProductDTO[];
+    variantDTOs: VariantDTO[];
+    eventDTOs: InventoryEventDTO[];
+    errors: string[];
+  }> {
+    const results = await Promise.allSettled([
+      this.client.getProducts(),
+      this.client.getVariants(),
+      this.client.getEvents(),
+    ]);
+    const errors: string[] = [];
+
+    const unwrap = <T,>(result: PromiseSettledResult<T[]>, table: string): T[] => {
+      if (result.status === "fulfilled") return result.value;
+      const reason =
+        result.reason instanceof Error ? result.reason.message : String(result.reason);
+      errors.push(`${table}: ${reason}`);
+      return [];
+    };
+
+    return {
+      productDTOs: unwrap(results[0], "products"),
+      variantDTOs: unwrap(results[1], "variants"),
+      eventDTOs: unwrap(results[2], "events"),
+      errors,
+    };
+  }
+
+  /**
    * Pull all data from Supabase if the local database is empty.
    * Used only on first run — after that, pullFromCloud() handles sync.
    */
@@ -275,11 +319,11 @@ export class SyncEngine {
     logger.log("[Sync] Local database is empty — hydrating from cloud...");
 
     try {
-      const [productDTOs, variantDTOs, eventDTOs] = await Promise.all([
-        this.client.getProducts(),
-        this.client.getVariants(),
-        this.client.getEvents(),
-      ]);
+      const { productDTOs, variantDTOs, eventDTOs, errors } = await this.fetchAllTables();
+      if (errors.length === 3) throw new Error(errors.join("; "));
+      if (errors.length > 0) {
+        logger.warn(`[Sync] Partial hydration — ${errors.join("; ")}`);
+      }
 
       const products = productDTOs.map(fromProductDTO);
       const variants = variantDTOs.map(fromVariantDTO);
@@ -329,11 +373,9 @@ export class SyncEngine {
 
   private async _doPull(): Promise<PullResult> {
     try {
-      const [productDTOs, variantDTOs, eventDTOs] = await Promise.all([
-        this.client.getProducts(),
-        this.client.getVariants(),
-        this.client.getEvents(),
-      ]);
+      const { productDTOs, variantDTOs, eventDTOs, errors } = await this.fetchAllTables();
+      // Nothing at all came back → the whole pull is broken.
+      if (errors.length === 3) throw new Error(errors.join("; "));
 
       const { mergeFromCloud } = await import("../db/database");
       const products = productDTOs.map(fromProductDTO);
@@ -347,6 +389,13 @@ export class SyncEngine {
         events: events.length,
       };
       recordPullSuccess(counts);
+      // A partial pull still saved rows, but it must never look healthy.
+      if (errors.length > 0) {
+        const message = `Partial pull — ${errors.join("; ")}`;
+        recordPullFailure(message);
+        logger.error(`[Sync] ${message}`);
+        if (!import.meta.env.DEV) console.warn("[Sync] Pull from cloud partially failed:", message);
+      }
 
       // Only notify React pages when something actually changed. Reloading on
       // every 30s tick made the ledger/analytics pages flash their skeletons.
@@ -361,7 +410,12 @@ export class SyncEngine {
       logger.log(
         `[Sync] Pull complete: ${counts.products} products, ${counts.variants} variants, ${counts.events} events in cloud`
       );
-      return { ok: true, counts, changed: merged.changed };
+      return {
+        ok: errors.length === 0,
+        reason: errors.length > 0 ? "ERROR" : undefined,
+        counts,
+        changed: merged.changed,
+      };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       recordPullFailure(message);
@@ -441,6 +495,13 @@ export class SyncEngine {
     if (this.running) return;
     this.running = true;
 
+    // 0. Self-heal first: a write that was saved but lost its queue row (crash
+    //    between the two IndexedDB writes) would never be pushed by anything
+    //    else, so it stayed local-only forever.
+    void import("./sync-recovery")
+      .then(({ requeueOrphanedEvents }) => requeueOrphanedEvents())
+      .catch(() => {/* best effort — retried on the next cycle anyway */});
+
     // 1. Run on startup: hydrate empty DB first, then pull remote changes,
     //    then push any locally-pending queue items.
     this.hydrate().then(() => {
@@ -466,22 +527,6 @@ export class SyncEngine {
         }
       };
       document.addEventListener("visibilitychange", this.visibilityHandler);
-
-      // 3b. Window focus — a desktop tab can stay visible for days
-      this.focusHandler = () => {
-        this.pullFromCloud().then(() => this.processQueue());
-      };
-      window.addEventListener("focus", this.focusHandler);
-
-      // 4. Idle sync — runs when browser is idle
-      if ("requestIdleCallback" in window) {
-        this.idleCallback = window.requestIdleCallback(
-          () => {
-            this.pullFromCloud().then(() => this.processQueue());
-          },
-          { timeout: 5000 }
-        );
-      }
     }
 
     // 5. Periodic timer — every 30 seconds: pull remote changes, then push local
@@ -511,16 +556,6 @@ export class SyncEngine {
     if (this.visibilityHandler && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.visibilityHandler);
       this.visibilityHandler = null;
-    }
-
-    if (this.focusHandler && typeof window !== "undefined") {
-      window.removeEventListener("focus", this.focusHandler);
-      this.focusHandler = null;
-    }
-
-    if (this.idleCallback !== null && typeof window !== "undefined") {
-      window.cancelIdleCallback(this.idleCallback);
-      this.idleCallback = null;
     }
 
     logger.log("[Sync] Engine stopped");

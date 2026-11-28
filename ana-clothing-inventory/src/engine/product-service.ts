@@ -6,9 +6,9 @@ import {
   addProduct as dbAddProduct, 
   addVariant as dbAddVariant,
   updateProduct as dbUpdateProduct,
-  deleteProduct as dbDeleteProduct,
+  archiveProduct as dbArchiveProduct,
   updateVariant as dbUpdateVariant,
-  deleteVariant as dbDeleteVariant
+  archiveVariant as dbArchiveVariant
 } from "../db/database";
 import type { Product, Variant } from "../db/models";
 
@@ -41,10 +41,11 @@ export async function editProduct(
 }
 
 /**
- * Delete a product and its cascading variants/events.
+ * Archive (or restore) a product. Archiving keeps the product's variants and
+ * inventory history intact — the UI just hides it.
  */
-export async function removeProduct(id: string): Promise<void> {
-  return dbDeleteProduct(id);
+export async function archiveProduct(id: string, archived: boolean = true): Promise<void> {
+  return dbArchiveProduct(id, archived);
 }
 
 /**
@@ -58,8 +59,8 @@ export async function editVariant(
 }
 
 /**
- * Delete a variant and its cascading events.
+ * Archive (or restore) a variant. Never deletes its inventory history.
  */
-export async function removeVariant(id: string): Promise<void> {
-  return dbDeleteVariant(id);
+export async function archiveVariant(id: string, archived: boolean = true): Promise<void> {
+  return dbArchiveVariant(id, archived);
 }

@@ -24,9 +24,9 @@ describe("queries — getAllProducts", () => {
   });
 
   it("should return all products sorted by created_at descending", async () => {
-    const id1 = await createProduct({ name: "Alpha" });
+    await createProduct({ name: "Alpha" });
     await new Promise((r) => setTimeout(r, 5));
-    const id2 = await createProduct({ name: "Beta" });
+    await createProduct({ name: "Beta" });
 
     const products = await getAllProducts();
     expect(products).toHaveLength(2);

@@ -328,8 +328,15 @@ describe("pullFromCloud — inbound sync over HTTP", () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("ERROR");
     expect(getPullStatus().error).toContain("503");
-    // A failed pull must never touch local data
-    expect(await db.products.count()).toBe(0);
+
+    // One failing table used to throw away the tables that answered fine, so a
+    // single broken endpoint left the device stale while the pull reported
+    // nothing. Now the healthy tables are merged and only the broken one is
+    // missing — and the failure is still reported above.
+    expect(await db.products.count()).toBe(1);
+    expect(await db.variants.count()).toBe(1);
+    expect(await db.inventory_events.count()).toBe(0);
+    expect(result.changed).toBe(2);
   });
 
   it("collapses concurrent pulls (timer + realtime) into one merge", async () => {

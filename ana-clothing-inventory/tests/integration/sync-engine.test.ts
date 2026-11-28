@@ -9,7 +9,6 @@ import {
   successHandlers,
   createFailureHandlers,
   createValidationErrorHandlers,
-  createTimeoutHandlers,
   clearStoredEvents,
   getStoredEvents,
 } from "../mocks/supabaseHandlers";
