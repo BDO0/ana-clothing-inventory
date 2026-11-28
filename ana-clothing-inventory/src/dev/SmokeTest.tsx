@@ -1,14 +1,14 @@
 // SmokeTest — Development-only component for Phase 2+3 verification
 // Isolated from App.tsx to keep UI shell clean.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { runSmokeTest } from "../engine/__test__";
 import { getQueueStats } from "../sync/sync-queue";
 
 export default function SmokeTest() {
   const [status, setStatus] = useState<
     "idle" | "running" | "done" | "error"
-  >("idle");
+  >("running");
   const [log, setLog] = useState<string[]>([]);
   const [queueStats, setQueueStats] = useState({
     pending: 0,
@@ -16,9 +16,12 @@ export default function SmokeTest() {
     failed: 0,
   });
 
+  // Guards against StrictMode's double-effect (dev only) re-running the suite.
+  const startedRef = useRef(false);
+
   useEffect(() => {
-    if (status !== "idle") return;
-    setStatus("running");
+    if (startedRef.current) return;
+    startedRef.current = true;
 
     const logs: string[] = [];
     const originalLog = console.log;
@@ -41,7 +44,7 @@ export default function SmokeTest() {
         setStatus("error");
         console.log = originalLog;
       });
-  }, [status]);
+  }, []);
 
   return (
     <div style={{ padding: 24, fontFamily: "monospace" }}>

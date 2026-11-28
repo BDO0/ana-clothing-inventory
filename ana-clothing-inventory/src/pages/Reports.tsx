@@ -22,14 +22,18 @@ export default function Reports() {
   const [overview, setOverview] = useState<BusinessOverview | null>(null)
   const [inventory, setInventory] = useState<InventoryReport | null>(null)
   const [sales, setSales] = useState<SalesReport | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    setLoading(true)
-    generateBusinessOverview().then((data) => {
+    let cancelled = false
+    void generateBusinessOverview().then((data) => {
+      if (cancelled) return
       setOverview(data)
       setLoading(false)
     })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Track the visible tab so a remote refresh reloads the right report.

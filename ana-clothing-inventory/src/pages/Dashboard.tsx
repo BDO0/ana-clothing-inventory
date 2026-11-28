@@ -3,16 +3,15 @@ import { useEffect, useState, useCallback } from "react"
 import { getAllProducts, getAllVariants, getRecentEvents } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { getDailySales } from "../engine/analytics-engine"
-import { getSyncMetrics } from "../sync/sync-monitor"
+import { getSyncMetrics, type SyncMetrics } from "../sync/sync-monitor"
 import { onSyncPulled } from "../sync/sync-events"
+import type { InventoryEvent } from "../db/models"
 import Card from "../ui/components/Card"
 import Timeline, { type TimelineEvent } from "../ui/components/Timeline"
 import StatCard from "../ui/components/StatCard"
 import { Skeleton } from "@/components/ui/skeleton"
 import { colors } from "../ui/tokens"
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts"
-
-const LOW_STOCK_THRESHOLD = 5
 
 const greetings = ["Good morning", "Good afternoon", "Good evening"]
 
@@ -21,6 +20,37 @@ function getGreeting(): string {
   if (h < 12) return greetings[0]
   if (h < 17) return greetings[1]
   return greetings[2]
+}
+
+interface DashboardData {
+  totalProducts: number
+  totalStock: number
+  recentEvents: InventoryEvent[]
+  metrics: SyncMetrics
+  chartData: { date: string; sales: number }[]
+}
+
+/** Pure read path — computes the dashboard payload without touching React state. */
+async function fetchDashboardData(): Promise<DashboardData> {
+  const [products, variants, events, metrics] = await Promise.all([
+    getAllProducts(),
+    getAllVariants(),
+    getRecentEvents(10),
+    getSyncMetrics(),
+  ])
+
+  const stockResults = await Promise.all(variants.map(async (v) => ({ variant: v, stock: await getStock(v.id) })))
+  const totalStock = stockResults.reduce((sum, r) => sum + r.stock, 0)
+
+  const chartData: { date: string; sales: number }[] = []
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000)
+    const dateStr = d.toISOString().slice(0, 10)
+    const daySales = await getDailySales(dateStr)
+    chartData.push({ date: d.toLocaleDateString("en", { month: "short", day: "numeric" }), sales: daySales.totalQuantity })
+  }
+
+  return { totalProducts: products.length, totalStock, recentEvents: events, metrics, chartData }
 }
 
 function Loader() {
@@ -44,48 +74,35 @@ function Loader() {
 }
 
 export default function Dashboard() {
-  const [data, setData] = useState<any>(null)
+  const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const load = useCallback(async () => {
-    const [products, variants, events, metrics] = await Promise.all([
-      getAllProducts(),
-      getAllVariants(),
-      getRecentEvents(10),
-      getSyncMetrics(),
-    ])
-
-    const stockResults = await Promise.all(variants.map(async (v) => ({ variant: v, stock: await getStock(v.id) })))
-    const totalStock = stockResults.reduce((sum, r) => sum + r.stock, 0)
-    const productMap = new Map(products.map((p) => [p.id, p]))
-
-    const lowStock = stockResults
-      .filter((r) => r.stock >= 0 && r.stock < LOW_STOCK_THRESHOLD)
-      .map((r) => ({ variant: r.variant, product: productMap.get(r.variant.product_id) ?? { id: "", name: "Unknown", created_at: 0 }, stock: r.stock }))
-      .sort((a, b) => a.stock - b.stock)
-
-    const chartData: { date: string; sales: number }[] = []
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86400000)
-      const dateStr = d.toISOString().slice(0, 10)
-      const daySales = await getDailySales(dateStr)
-      chartData.push({ date: d.toLocaleDateString("en", { month: "short", day: "numeric" }), sales: daySales.totalQuantity })
-    }
-
-    setData({ totalProducts: products.length, totalStock, lowStock, recentEvents: events, lowStockCount: lowStock.length, metrics, chartData })
+  // Fetching and committing are separate so the effect never sets state
+  // synchronously (the data arrives in a `.then` continuation).
+  const commit = useCallback((next: DashboardData) => {
+    setData(next)
     setLoading(false)
   }, [])
 
   useEffect(() => {
-    load()
+    let cancelled = false
+    void fetchDashboardData().then((next) => {
+      if (!cancelled) commit(next)
+    })
     // Re-load whenever the sync engine pulls remote changes
-    return onSyncPulled(load)
-  }, [load])
+    const unsubscribe = onSyncPulled(() => {
+      void fetchDashboardData().then(commit)
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [commit])
 
   if (loading) return <Loader />
   if (!data) return null
 
-  const timelineEvents: TimelineEvent[] = data.recentEvents.map((e: any) => ({
+  const timelineEvents: TimelineEvent[] = data.recentEvents.map((e) => ({
     id: e.id,
     type: e.type,
     quantity: e.quantity,

@@ -240,7 +240,7 @@ export async function appendEvent(
   event: Omit<InventoryEvent, "id" | "synced" | "created_at"> & { created_at?: number }
 ): Promise<void> {
   // Gate: validate before writing. A bad event = corrupted stock forever.
-  assertValidEvent(event as any);
+  assertValidEvent(event);
 
   const fullEvent: InventoryEvent = {
     ...event,

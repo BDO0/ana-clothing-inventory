@@ -43,7 +43,8 @@ export default function Login() {
     return () => clearInterval(interval);
   }, [lockoutUntil]);
 
-  const isLockedOut = lockoutUntil !== null && Date.now() < lockoutUntil;
+  // Derived from state rather than reading the clock during render.
+  const isLockedOut = lockoutSecondsLeft > 0;
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();

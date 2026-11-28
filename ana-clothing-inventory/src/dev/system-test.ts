@@ -3,6 +3,7 @@
 // Each module is independent. Tests clean up after themselves.
 
 import { db } from "../db/database";
+import type { InventoryEvent } from "../db/models";
 import { validateEvent } from "../db/validators";
 import { appendEvent } from "../db/database";
 import { getStock } from "../engine/stock-engine";
@@ -87,7 +88,7 @@ export async function testEventIntegrity(): Promise<TestModule> {
     : fail("Negative quantity should have been rejected"));
 
   // 1c. Invalid type should fail
-  const badType = validateEvent({ ...validEvent, type: "INVALID_TYPE" as any });
+  const badType = validateEvent({ ...validEvent, type: "INVALID_TYPE" as InventoryEvent["type"] });
   results.push(!badType.valid
     ? pass("Invalid event type correctly rejected")
     : fail("Invalid event type should have been rejected"));

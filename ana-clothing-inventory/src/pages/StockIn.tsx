@@ -80,7 +80,7 @@ export default function StockIn() {
     setShowScanner(false)
     // Match scanned code against SKU or barcode field of any variant
     const matched = allVariants.find(
-      v => v.sku === code || (v as any).barcode === code
+      v => v.sku === code || v.barcode === code
     )
     if (!matched) {
       setMessage({ type: "error", text: `❌ No variant found for barcode: ${code}` })

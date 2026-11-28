@@ -18,6 +18,49 @@ import Card from "../ui/components/Card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Skeleton } from "@/components/ui/skeleton"
 
+// Static — defined once so it never invalidates the columns memo.
+const typeStyles: Record<string, string> = {
+  STOCK_IN: "bg-success/10 text-success",
+  SALE: "bg-error/10 text-error",
+  RETURN: "bg-warning/10 text-warning",
+  ADJUSTMENT: "bg-[#6B6661]/10 text-[#6B6661]",
+}
+
+/** Pure read path — events matching the current selection, newest first. */
+async function queryEvents(params: {
+  pId: string
+  vId: string
+  filterType: string
+  variantIds: string[]
+}): Promise<InventoryEvent[]> {
+  const { pId, vId, filterType, variantIds } = params
+  let filtered: InventoryEvent[] = []
+
+  if (vId) {
+    // Specific variant history
+    filtered = await getEventHistory(vId)
+  } else if (pId) {
+    // All variants of selected product
+    if (variantIds.length > 0) {
+      filtered = await db.inventory_events
+        .where("variant_id")
+        .anyOf(variantIds)
+        .toArray()
+    }
+  } else {
+    // Global feed (last 100 events)
+    filtered = await getRecentEvents(100)
+  }
+
+  // Filter by transaction type if selected
+  if (filterType) {
+    filtered = filtered.filter((e) => e.type === filterType)
+  }
+
+  // Order newest first
+  return filtered.sort((a, b) => b.created_at - a.created_at)
+}
+
 export default function History() {
   const [products, setProducts] = useState<Product[]>([])
   const [variants, setVariants] = useState<Variant[]>([])
@@ -25,7 +68,7 @@ export default function History() {
   const [vId, setVId] = useState("")
   const [events, setEvents] = useState<InventoryEvent[]>([])
   const [filterType, setFilterType] = useState("")
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [sorting, setSorting] = useState<SortingState>([])
 
   const [productMap, setProductMap] = useState<Map<string, Product>>(new Map())
@@ -61,55 +104,25 @@ export default function History() {
     }
   }
 
-  // Filter & query logic
-  async function handleFilter() {
-    setLoading(true)
-    let filtered: InventoryEvent[] = []
-
-    try {
-      if (vId) {
-        // Specific variant history
-        filtered = await getEventHistory(vId)
-      } else if (pId) {
-        // All variants of selected product
-        const variantIds = variants.map((v) => v.id)
-        if (variantIds.length > 0) {
-          filtered = await db.inventory_events
-            .where("variant_id")
-            .anyOf(variantIds)
-            .toArray()
-        }
-      } else {
-        // Global feed (last 100 events)
-        filtered = await getRecentEvents(100)
-      }
-
-      // Filter by transaction type if selected
-      if (filterType) {
-        filtered = filtered.filter((e) => e.type === filterType)
-      }
-
-      // Order newest first
-      filtered.sort((a, b) => b.created_at - a.created_at)
-      setEvents(filtered)
-    } catch (err) {
-      console.error("Failed to load history events", err)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Trigger query whenever selection changes
+  // Trigger query whenever selection changes. The data lands in a `.then`
+  // continuation, so no state is set synchronously inside the effect.
   useEffect(() => {
-    handleFilter()
+    let cancelled = false
+    const variantIds = variants.map((v) => v.id)
+    void queryEvents({ pId, vId, filterType, variantIds })
+      .then((filtered) => {
+        if (cancelled) return
+        setEvents(filtered)
+        setLoading(false)
+      })
+      .catch((err) => {
+        console.error("Failed to load history events", err)
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [pId, vId, filterType, variants])
-
-  const typeStyles: Record<string, string> = {
-    STOCK_IN: "bg-success/10 text-success",
-    SALE: "bg-error/10 text-error",
-    RETURN: "bg-warning/10 text-warning",
-    ADJUSTMENT: "bg-[#6B6661]/10 text-[#6B6661]",
-  }
 
   const columns = useMemo<ColumnDef<InventoryEvent>[]>(() => [
     {
@@ -199,6 +212,9 @@ export default function History() {
     },
   ], [variantMap, productMap])
 
+  // TanStack Table v8 keeps mutable internals; the React Compiler can't model
+  // it, but the hook is safe here (state lives in `events`/`sorting`).
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: events,
     columns,

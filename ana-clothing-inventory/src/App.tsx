@@ -28,10 +28,9 @@ export default function App() {
   const [loading, setLoading] = useState(isAuthEnabled());
 
   useEffect(() => {
-    if (!supabase) {
-      setLoading(false);
-      return;
-    }
+    // `loading` starts as `isAuthEnabled()` (false when supabase is null), so
+    // there is nothing to reset synchronously when auth is disabled.
+    if (!supabase) return;
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);

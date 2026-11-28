@@ -1,5 +1,5 @@
 // Products — premium product card grid, responsive, maroon/dirty-white
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Plus, ChevronDown, ChevronRight, Edit2, Archive, ArchiveRestore } from "lucide-react"
 import { getAllProducts, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
@@ -29,20 +29,52 @@ function useIsDesktop() {
     if (media.addEventListener) {
       media.addEventListener("change", update)
       return () => media.removeEventListener("change", update)
-    } else if ("addListener" in media) {
-      (media as any).addListener(update)
-      return () => (media as any).removeListener(update)
     }
+    // Safari < 14 only implements the deprecated add/removeListener pair.
+    const legacy = media as MediaQueryList & {
+      addListener?: (cb: () => void) => void
+      removeListener?: (cb: () => void) => void
+    }
+    legacy.addListener?.(update)
+    return () => legacy.removeListener?.(update)
   }, [])
 
   return isDesktop
+}
+
+type ProductVariantData = { variants: Variant[]; stocks: Record<string, number>; total: number }
+
+/** Pure read path — product list, alphabetised. */
+async function fetchProducts(): Promise<Product[]> {
+  const all = await getAllProducts()
+  return [...all].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+}
+
+/** Pure read path — variant list and stock totals per product. */
+async function fetchVariantData(products: Product[]): Promise<Record<string, ProductVariantData>> {
+  // Prefetch variant list and stock for all products to show count summaries immediately
+  const vData: Record<string, ProductVariantData> = {}
+  await Promise.all(
+    products.map(async (p) => {
+      const variants = await getVariantsByProduct(p.id)
+      const stocks: Record<string, number> = {}
+      let total = 0
+      for (const v of variants) {
+        const s = await getStock(v.id)
+        stocks[v.id] = s
+        total += s
+      }
+      vData[p.id] = { variants, stocks, total }
+    })
+  )
+  return vData
 }
 
 export default function Products() {
   const isDesktop = useIsDesktop()
   const [products, setProducts] = useState<Product[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [vData, setVData] = useState<Record<string, { variants: Variant[]; stocks: Record<string, number>; total: number }>>({})
+  const [vData, setVData] = useState<Record<string, ProductVariantData>>({})
   const [loading, setLoading] = useState(true)
   // Archived products/variants are hidden by default — archiving is the
   // replacement for hard delete, which used to wipe inventory history.
@@ -55,35 +87,44 @@ export default function Products() {
   const [editProductForm, setEditProductForm] = useState<{ id: string; name: string } | null>(null)
   const [editVariantForm, setEditVariantForm] = useState<{ id: string; productId: string; size: string; color: string; sku: string } | null>(null)
 
-  async function loadProducts() {
-    const all = await getAllProducts()
-    const sortedAll = [...all].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-    setProducts(sortedAll)
+  // Committing is split from fetching so the mount effect never sets state
+  // synchronously (data arrives in `.then` continuations). The product list
+  // commits first so the grid paints before the variant/stock prefetch.
+  const applyProducts = useCallback((rows: Product[]) => {
+    setProducts(rows)
     setLoading(false)
+  }, [])
 
-    // Prefetch variant list and stock for all products to show count summaries immediately
-    const initialVData: Record<string, { variants: Variant[]; stocks: Record<string, number>; total: number }> = {}
-    await Promise.all(
-      sortedAll.map(async (p) => {
-        const variants = await getVariantsByProduct(p.id)
-        const stocks: Record<string, number> = {}
-        let total = 0
-        for (const v of variants) {
-          const s = await getStock(v.id)
-          stocks[v.id] = s
-          total += s
-        }
-        initialVData[p.id] = { variants, stocks, total }
+  const loadProducts = useCallback(async () => {
+    const rows = await fetchProducts()
+    applyProducts(rows)
+    setVData(await fetchVariantData(rows))
+  }, [applyProducts])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchProducts().then((rows) => {
+      if (cancelled) return
+      applyProducts(rows)
+      return fetchVariantData(rows).then((data) => {
+        if (!cancelled) setVData(data)
       })
-    )
-    setVData(initialVData)
-  }
-  useEffect(() => { loadProducts() }, [])
-  // Re-load whenever the sync engine pulls remote changes
-  useEffect(() => onSyncPulled(loadProducts), [])
+    })
+    // Re-load whenever the sync engine pulls remote changes
+    const unsubscribe = onSyncPulled(loadProducts)
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [applyProducts, loadProducts])
 
   async function toggleExpand(id: string) {
-    setExpanded((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
+    setExpanded((prev) => {
+      const n = new Set(prev)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
     if (!vData[id]) {
       const variants = await getVariantsByProduct(id)
       const stocks: Record<string, number> = {}

@@ -88,7 +88,7 @@ export default function Sales() {
   async function handleBarcodeScan(code: string) {
     setShowScanner(false)
     const matched = allVariants.find(
-      v => v.sku === code || (v as any).barcode === code
+      v => v.sku === code || v.barcode === code
     )
     if (!matched) {
       setMessage({ type: "error", text: `❌ No variant found for barcode: ${code}` })

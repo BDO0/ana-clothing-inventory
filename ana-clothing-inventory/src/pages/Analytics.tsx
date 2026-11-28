@@ -20,6 +20,22 @@ type TrendRange = "7d" | "30d"
 
 const chartColors = { stockIn: colors.success, sale: colors.error }
 
+type AnalyticsSnapshot = {
+  summary: StockSummary
+  products: ProductPerformance[]
+  trends: TrendData[]
+}
+
+/** Pure read path — no React state involved. */
+async function fetchAnalytics(range: TrendRange): Promise<AnalyticsSnapshot> {
+  const [summary, products, trends] = await Promise.all([
+    getStockSummary(),
+    getTopProducts(10),
+    getEventTrends(range),
+  ])
+  return { summary, products, trends }
+}
+
 function Loader() {
   return (
     <div>
@@ -47,27 +63,29 @@ export default function Analytics() {
   // is actually looking at, not always the default 7d view.
   const trendRangeRef = useRef<TrendRange>("7d")
 
-  const loadAll = useCallback(async (range: TrendRange) => {
-    const [summary, products, trendsData] = await Promise.all([
-      getStockSummary(),
-      getTopProducts(10),
-      getEventTrends(range),
-    ])
-    setStockSummary(summary)
-    setTopProducts(products)
-    setTrends(trendsData)
+  const applySnapshot = useCallback((snapshot: AnalyticsSnapshot) => {
+    setStockSummary(snapshot.summary)
+    setTopProducts(snapshot.products)
+    setTrends(snapshot.trends)
     setLoading(false)
   }, [])
 
   useEffect(() => {
-    // `loading` already starts as true, so no synchronous setState here.
-    void loadAll("7d")
-  }, [loadAll])
+    // `loading` already starts as true; the data lands in a `.then`
+    // continuation so nothing is set synchronously during the effect.
+    let cancelled = false
+    void fetchAnalytics("7d").then((snapshot) => {
+      if (!cancelled) applySnapshot(snapshot)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [applySnapshot])
 
   // Remote changes arrived from another device → refresh without the skeleton.
   useEffect(
-    () => onSyncPulled(() => { void loadAll(trendRangeRef.current) }),
-    [loadAll]
+    () => onSyncPulled(() => { void fetchAnalytics(trendRangeRef.current).then(applySnapshot) }),
+    [applySnapshot]
   )
 
   async function changeTrendRange(range: TrendRange) {

@@ -6,10 +6,85 @@ import { onSyncPulled } from "../sync/sync-events"
 import { ChevronLeft, ChevronRight, Calendar } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
+interface LedgerRow {
+  id: string
+  pName: string
+  vDetails: string
+  fullName: string
+  sku: string
+  currentStock: number
+  dailySales: Record<number, number>
+  totalSales: number
+}
+
+/** Pure read path — builds the month's ledger rows without touching React state. */
+async function fetchLedgerRows(year: number, month: number, daysInMonth: number): Promise<LedgerRow[]> {
+  const products = await getAllProducts()
+  const variants = await getAllVariants()
+
+  // Create a map of product names
+  const pMap = new Map(products.map(p => [p.id, p.name]))
+
+  // Get all SALE events for this month
+  const startOfMonth = new Date(year, month, 1).getTime()
+  const endOfMonth = new Date(year, month + 1, 0, 23, 59, 59, 999).getTime()
+
+  const sales = await db.inventory_events
+    .where("type").equals("SALE")
+    .and(e => e.created_at >= startOfMonth && e.created_at <= endOfMonth)
+    .toArray()
+
+  // Group sales by variant and day
+  const salesByVariant: Record<string, Record<number, number>> = {}
+  for (const sale of sales) {
+    const day = new Date(sale.created_at).getDate()
+
+    if (!salesByVariant[sale.variant_id]) salesByVariant[sale.variant_id] = {}
+    if (!salesByVariant[sale.variant_id][day]) salesByVariant[sale.variant_id][day] = 0
+
+    salesByVariant[sale.variant_id][day] += sale.quantity
+  }
+
+  // Build ledger rows
+  const rows: LedgerRow[] = []
+  for (const v of variants) {
+    const pName = pMap.get(v.product_id) || "Unknown"
+    const vDetails = `${v.size || "N/A"} / ${v.color || "N/A"}`
+    const fullName = `${pName} — ${vDetails}`
+
+    const vSales = salesByVariant[v.id] || {}
+    let totalSales = 0
+    const dailySales: Record<number, number> = {}
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const qty = vSales[d] || 0
+      dailySales[d] = qty
+      totalSales += qty
+    }
+
+    const currentStock = await getStock(v.id)
+
+    rows.push({
+      id: v.id,
+      pName,
+      vDetails,
+      fullName,
+      sku: v.sku || "No SKU",
+      currentStock,
+      dailySales,
+      totalSales
+    })
+  }
+
+  // Sort alphabetically by product name
+  rows.sort((a, b) => a.fullName.localeCompare(b.fullName))
+  return rows
+}
+
 export default function Ledger() {
   const [currentDate, setCurrentDate] = useState(new Date())
   const [loading, setLoading] = useState(true)
-  const [ledgerData, setLedgerData] = useState<any[]>([])
+  const [ledgerData, setLedgerData] = useState<LedgerRow[]>([])
   
   // Date utils
   const year = currentDate.getFullYear()
@@ -19,79 +94,26 @@ export default function Ledger() {
   
   const days = Array.from({ length: daysInMonth }, (_, i) => i + 1)
 
-  const loadData = useCallback(async (showSpinner = true) => {
-    if (showSpinner) setLoading(true)
-    const products = await getAllProducts()
-    const variants = await getAllVariants()
-    
-    // Create a map of product names
-    const pMap = new Map(products.map(p => [p.id, p.name]))
-    
-    // Get all SALE events for this month
-    const startOfMonth = new Date(year, month, 1).getTime()
-    const endOfMonth = new Date(year, month + 1, 0, 23, 59, 59, 999).getTime()
-    
-    const sales = await db.inventory_events
-      .where("type").equals("SALE")
-      .and(e => e.created_at >= startOfMonth && e.created_at <= endOfMonth)
-      .toArray()
-      
-    // Group sales by variant and day
-    const salesByVariant: Record<string, Record<number, number>> = {}
-    for (const sale of sales) {
-      const date = new Date(sale.created_at)
-      const day = date.getDate()
-      
-      if (!salesByVariant[sale.variant_id]) salesByVariant[sale.variant_id] = {}
-      if (!salesByVariant[sale.variant_id][day]) salesByVariant[sale.variant_id][day] = 0
-      
-      salesByVariant[sale.variant_id][day] += sale.quantity
-    }
-    
-    // Build ledger rows
-    const rows = []
-    for (const v of variants) {
-      const pName = pMap.get(v.product_id) || "Unknown"
-      const vDetails = `${v.size || "N/A"} / ${v.color || "N/A"}`
-      const fullName = `${pName} — ${vDetails}`
-      
-      const vSales = salesByVariant[v.id] || {}
-      let totalSales = 0
-      const dailySales: Record<number, number> = {}
-      
-      for (let d = 1; d <= daysInMonth; d++) {
-        const qty = vSales[d] || 0
-        dailySales[d] = qty
-        totalSales += qty
-      }
-      
-      const currentStock = await getStock(v.id)
-      
-      rows.push({
-        id: v.id,
-        pName,
-        vDetails,
-        fullName,
-        sku: v.sku || "No SKU",
-        currentStock,
-        dailySales,
-        totalSales
-      })
-    }
-    
-    // Sort alphabetically by product name
-    rows.sort((a, b) => a.fullName.localeCompare(b.fullName))
-    
+  const commitLedgerRows = useCallback((rows: LedgerRow[]) => {
     setLedgerData(rows)
     setLoading(false)
-  }, [year, month, daysInMonth])
-  
+  }, [])
+
   useEffect(() => {
-    loadData()
+    let cancelled = false
+    void fetchLedgerRows(year, month, daysInMonth).then((rows) => {
+      if (!cancelled) commitLedgerRows(rows)
+    })
     // Remote data arrived from another device → refresh silently (no skeleton).
-    return onSyncPulled(() => loadData(false))
-  }, [loadData])
-  
+    const unsubscribe = onSyncPulled(() => {
+      void fetchLedgerRows(year, month, daysInMonth).then(commitLedgerRows)
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [year, month, daysInMonth, commitLedgerRows])
+
   // Handlers for month navigation
   const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1))
   const nextMonth = () => setCurrentDate(new Date(year, month + 1, 1))
