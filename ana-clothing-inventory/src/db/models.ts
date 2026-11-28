@@ -10,12 +10,6 @@ export interface Product {
   description?: string;
   created_at: number;
   synced?: boolean;
-  /**
-   * Local-only soft delete. Archiving hides the product in the UI but keeps its
-   * variants and the whole inventory ledger intact, so stock history is never
-   * destroyed. Deliberately NOT a server column and NOT part of the DTO.
-   */
-  archived?: boolean;
 }
 
 export interface Variant {
@@ -26,8 +20,6 @@ export interface Variant {
   sku?: string;
   barcode?: string;
   synced?: boolean;
-  /** Local-only soft delete — see Product.archived. */
-  archived?: boolean;
 }
 
 export interface InventoryEvent {
@@ -74,8 +66,9 @@ export interface SyncQueueItem {
     | "VARIANT"
     | "VARIANT_UPDATE"
     /**
-     * @deprecated Legacy hard-delete rows. Products/variants are archived now,
-     * so these are discarded (never sent) when they turn up in an old queue.
+     * @deprecated Legacy hard-delete rows. The app no longer deletes products
+     * or variants, so these are discarded (never sent) when they turn up in an
+     * old queue.
      */
     | "PRODUCT_DELETE"
     /** @deprecated See PRODUCT_DELETE. */

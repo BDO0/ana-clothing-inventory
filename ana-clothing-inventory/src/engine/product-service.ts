@@ -6,9 +6,7 @@ import {
   addProduct as dbAddProduct, 
   addVariant as dbAddVariant,
   updateProduct as dbUpdateProduct,
-  archiveProduct as dbArchiveProduct,
-  updateVariant as dbUpdateVariant,
-  archiveVariant as dbArchiveVariant
+  updateVariant as dbUpdateVariant
 } from "../db/database";
 import type { Product, Variant } from "../db/models";
 
@@ -41,14 +39,6 @@ export async function editProduct(
 }
 
 /**
- * Archive (or restore) a product. Archiving keeps the product's variants and
- * inventory history intact — the UI just hides it.
- */
-export async function archiveProduct(id: string, archived: boolean = true): Promise<void> {
-  return dbArchiveProduct(id, archived);
-}
-
-/**
  * Edit an existing variant.
  */
 export async function editVariant(
@@ -56,11 +46,4 @@ export async function editVariant(
   updates: Partial<Omit<Variant, "id" | "product_id">>
 ): Promise<void> {
   return dbUpdateVariant(id, updates);
-}
-
-/**
- * Archive (or restore) a variant. Never deletes its inventory history.
- */
-export async function archiveVariant(id: string, archived: boolean = true): Promise<void> {
-  return dbArchiveVariant(id, archived);
 }

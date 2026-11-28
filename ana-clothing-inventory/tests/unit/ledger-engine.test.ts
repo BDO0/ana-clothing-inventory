@@ -6,8 +6,8 @@ import type { Product, Variant } from "../../src/db/models";
 const YEAR = 2026;
 const MONTH = 10; // November (0-indexed) — 30 days
 
-function product(id: string, name: string, archived = false): Product {
-  return { id, name, created_at: 1, archived };
+function product(id: string, name: string): Product {
+  return { id, name, created_at: 1 };
 }
 
 function variant(
@@ -15,10 +15,9 @@ function variant(
   product_id: string,
   size: string,
   color: string,
-  sku: string,
-  archived = false
+  sku: string
 ): Variant {
-  return { id, product_id, size, color, sku, archived };
+  return { id, product_id, size, color, sku };
 }
 
 /** variant id → (day → units) */
@@ -99,31 +98,6 @@ describe("ledger — buildLedgerSnapshot ordering", () => {
       expect(Object.keys(row.dailySales)).toHaveLength(30);
       expect(row.dailySales[1]).toBe(0);
     }
-  });
-});
-
-describe("ledger — archived items", () => {
-  it("shows an archived variant that sold, and drops one that did not", () => {
-    const snapshot = buildLedgerSnapshot({
-      products: [product("p1", "Retired Hoodie", true), product("p2", "Live Tee")],
-      variants: [
-        variant("sold", "p1", "M", "Black", "R-M", true),
-        variant("silent", "p1", "L", "Black", "R-L", true),
-        variant("live", "p2", "S", "White", "L-S"),
-      ],
-      stockByVariant: new Map([
-        ["sold", 1],
-        ["silent", 5],
-        ["live", 3],
-      ]),
-      salesByVariantDay: sales([["sold", 2, 4]]),
-      year: YEAR,
-      month: MONTH,
-    });
-
-    expect(snapshot.selling.map((row) => row.id)).toEqual(["sold"]);
-    expect(snapshot.idle.some((row) => row.id === "silent")).toBe(false);
-    expect(snapshot.idle.map((row) => row.id)).toEqual(["live"]);
   });
 });
 

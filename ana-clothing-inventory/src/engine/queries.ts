@@ -22,35 +22,6 @@ export async function getAllProductsAlphabetical(): Promise<Product[]> {
 }
 
 /**
- * Products offered in pickers (Stock In, Sale, Return, Adjustment, History
- * filters). Archived products are excluded — they are retired, not deleted, so
- * their ledger stays readable elsewhere.
- */
-export async function getSelectableProducts(): Promise<Product[]> {
-  const products = await db.products.toArray();
-  return products
-    .filter((p) => !p.archived)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-}
-
-/**
- * Variants offered in pickers for one product. Returns [] when the product
- * itself is archived, and skips archived variants.
- */
-export async function getSelectableVariantsByProduct(product_id: string): Promise<Variant[]> {
-  const product = await db.products.get(product_id);
-  if (!product || product.archived) return [];
-  const variants = await db.variants.where("product_id").equals(product_id).toArray();
-  return variants
-    .filter((v) => !v.archived)
-    .sort((a, b) => {
-      const keyA = `${a.size || ""} ${a.color || ""} ${a.sku || ""}`.trim();
-      const keyB = `${b.size || ""} ${b.color || ""} ${b.sku || ""}`.trim();
-      return keyA.localeCompare(keyB, undefined, { numeric: true, sensitivity: "base" });
-    });
-}
-
-/**
  * Get a single product by ID.
  */
 export async function getProductById(id: string): Promise<Product | undefined> {

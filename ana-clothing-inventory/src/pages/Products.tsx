@@ -1,9 +1,9 @@
 // Products — premium product card grid, responsive, maroon/dirty-white
 import { useCallback, useEffect, useState } from "react"
-import { Plus, ChevronDown, ChevronRight, Edit2, Archive, ArchiveRestore } from "lucide-react"
+import { Plus, ChevronDown, ChevronRight, Edit2 } from "lucide-react"
 import { getAllProducts, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
-import { createProduct, createVariant, editProduct, archiveProduct, editVariant, archiveVariant } from "../engine/product-service"
+import { createProduct, createVariant, editProduct, editVariant } from "../engine/product-service"
 import { db } from "../db/database"
 import { onSyncPulled } from "../sync/sync-events"
 import type { Product, Variant } from "../db/models"
@@ -76,9 +76,6 @@ export default function Products() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [vData, setVData] = useState<Record<string, ProductVariantData>>({})
   const [loading, setLoading] = useState(true)
-  // Archived products/variants are hidden by default — archiving is the
-  // replacement for hard delete, which used to wipe inventory history.
-  const [showArchived, setShowArchived] = useState(false)
   const [showProductModal, setShowProductModal] = useState(false)
   const [newProductName, setNewProductName] = useState("")
   const [productNameError, setProductNameError] = useState("")
@@ -183,11 +180,6 @@ export default function Products() {
     setVData((p) => ({ ...p, [productId]: { variants, stocks, total } }))
   }
 
-  async function handleArchiveProduct(p: Product) {
-    await archiveProduct(p.id, !p.archived)
-    await loadProducts()
-  }
-
   async function handleEditVariant(e: React.FormEvent) {
     e.preventDefault()
     if (!editVariantForm) return
@@ -205,22 +197,8 @@ export default function Products() {
     
     const productId = editVariantForm.productId
     setEditVariantForm(null)
-    
-    const variants = await getVariantsByProduct(productId)
-    const stocks: Record<string, number> = {}
-    let total = 0
-    for (const v of variants) { const s = await getStock(v.id); stocks[v.id] = s; total += s }
-    setVData((p) => ({ ...p, [productId]: { variants, stocks, total } }))
-  }
-
-  async function handleArchiveVariant(variant: Variant, productId: string) {
-    await archiveVariant(variant.id, !variant.archived)
     await reloadVariants(productId)
   }
-
-  // Archived products stay out of the way unless the user opts in.
-  const visibleProducts = products.filter((p) => showArchived || !p.archived)
-  const archivedCount = products.filter((p) => p.archived).length
 
   if (loading) {
     return (
@@ -239,17 +217,13 @@ export default function Products() {
   function renderProductCard(p: Product) {
     const d = vData[p.id]
     const isExpanded = expanded.has(p.id)
-    // Archived rows are hidden unless the user explicitly asks to see them.
-    const visibleVariants = d ? d.variants.filter((v) => showArchived || !v.archived) : []
+    const visibleVariants = d ? d.variants : []
     return (
-      <Card key={p.id} className={`!p-0 overflow-hidden ${p.archived ? "opacity-60" : ""}`}>
+      <Card key={p.id} className="!p-0 overflow-hidden">
         <div onClick={() => toggleExpand(p.id)} className="p-3.5 cursor-pointer flex items-center justify-between select-none hover:bg-black/[0.02] transition-colors">
           <div className="flex items-center gap-1.5">
             {isExpanded ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
             <span className="text-sm font-semibold text-text">{p.name}</span>
-            {p.archived && (
-              <span className="text-[10px] font-semibold bg-[#6B6661]/[0.12] text-muted px-1.5 py-0.5 rounded-full">Archived</span>
-            )}
           </div>
           <div className="flex gap-2 items-center">
             <span className="text-[10px] font-semibold bg-[#6B6661]/[0.08] px-2 py-0.5 rounded-full text-muted">
@@ -263,15 +237,6 @@ export default function Products() {
             <div className="flex items-center ml-1 border-l border-border pl-2">
               <Button variant="ghost" size="sm" className="h-6 w-6 p-0 hover:text-accent" onClick={(e) => { e.stopPropagation(); setEditProductForm({ id: p.id, name: p.name }) }}>
                 <Edit2 size={13} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                title={p.archived ? "Restore product" : "Archive product (keeps all history)"}
-                className={`h-6 w-6 p-0 ${p.archived ? "hover:text-success" : "hover:text-error"}`}
-                onClick={(e) => { e.stopPropagation(); handleArchiveProduct(p) }}
-              >
-                {p.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
               </Button>
             </div>
           </div>
@@ -329,15 +294,6 @@ export default function Products() {
                                           <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted hover:text-accent" onClick={() => setEditVariantForm({ id: variant.id, productId: p.id, size: variant.size ?? "", color: variant.color ?? "", sku: variant.sku ?? "" })}>
                                             <Edit2 size={13} />
                                           </Button>
-                                          <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            title={variant.archived ? "Restore variant" : "Archive variant (keeps all history)"}
-                                            className={`h-6 w-6 p-0 ${variant.archived ? "text-success" : "text-muted hover:text-error"}`}
-                                            onClick={() => handleArchiveVariant(variant, p.id)}
-                                          >
-                                            {variant.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-                                          </Button>
                                         </div>
                                       </div>
                                     )
@@ -368,23 +324,10 @@ export default function Products() {
         <div>
           <h2 className="text-xl font-semibold text-text tracking-tight m-0">Products</h2>
           <p className="mt-1 text-[13px] text-muted m-0">
-            {visibleProducts.length} product{visibleProducts.length !== 1 ? "s" : ""}
-            {archivedCount > 0 && <span className="text-muted"> · {archivedCount} archived</span>}
+            {products.length} product{products.length !== 1 ? "s" : ""}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {(archivedCount > 0 || showArchived) && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowArchived((v) => !v)}
-              title={showArchived ? "Hide archived products" : "Show archived products"}
-              className={showArchived ? "border-accent text-accent" : ""}
-            >
-              {showArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-              <span className="hidden md:inline">{showArchived ? "Hide archived" : "Show archived"}</span>
-            </Button>
-          )}
           <Button onClick={() => { setShowProductModal(true); setProductNameError("") }}>
             <Plus size={14} />
             <span className="hidden md:inline">Add Product</span>
@@ -392,25 +335,25 @@ export default function Products() {
         </div>
       </div>
 
-      {visibleProducts.length === 0 && (
+      {products.length === 0 && (
         <Card><div className="text-center py-5 text-muted text-[13px]">
-          {products.length === 0 ? "No products yet. Add your first product." : "All products are archived."}
+          No products yet. Add your first product.
         </div></Card>
       )}
 
-      {visibleProducts.length > 0 && (
+      {products.length > 0 && (
         isDesktop ? (
           <div className="grid grid-cols-2 gap-3 items-start">
             <div className="flex flex-col gap-3">
-              {visibleProducts.filter((_, i) => i % 2 === 0).map(renderProductCard)}
+              {products.filter((_, i) => i % 2 === 0).map(renderProductCard)}
             </div>
             <div className="flex flex-col gap-3">
-              {visibleProducts.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
+              {products.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            {visibleProducts.map(renderProductCard)}
+            {products.map(renderProductCard)}
           </div>
         )
       )}

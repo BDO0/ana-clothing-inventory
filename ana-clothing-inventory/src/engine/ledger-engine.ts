@@ -71,10 +71,6 @@ export interface LedgerSnapshotInput {
  *  3. Inside a product, its best-selling variant comes first.
  *  4. Variants with no sale that month are kept separately (`idle`) and are
  *     alphabetical, so they can be hidden without losing them.
- *
- * Archived products/variants are dropped unless they actually sold this month:
- * a retired item that moved stock is a fact worth showing, a retired item that
- * did nothing is noise.
  */
 export function buildLedgerSnapshot(input: LedgerSnapshotInput): LedgerSnapshot {
   const { products, variants, stockByVariant, salesByVariantDay, year, month } = input;
@@ -94,8 +90,6 @@ export function buildLedgerSnapshot(input: LedgerSnapshotInput): LedgerSnapshot 
       dailySales[day] = qty;
       totalSales += qty;
     }
-
-    if ((variant.archived || product?.archived) && totalSales === 0) continue;
 
     const pName = product?.name ?? "Unknown Product";
     const details = variantDetails(variant);

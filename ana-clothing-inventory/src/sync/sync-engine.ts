@@ -216,10 +216,10 @@ export class SyncEngine {
         response = await this.client.patchProduct(toProductDTO(product));
       } else if (item.type === "PRODUCT_DELETE" || item.type === "VARIANT_DELETE") {
         // Legacy rows queued by a build that still hard-deleted. Replaying them
-        // would erase rows from a ledger shared by every device, and the product
-        // may since have been archived instead. Drop them and say so.
+        // would erase rows from a ledger shared by every device. Drop them and
+        // say so.
         logger.warn(
-          `[Sync] Discarding legacy ${item.type} item #${item.id} — archiving replaced deletes`
+          `[Sync] Discarding legacy ${item.type} item #${item.id} — deletes are no longer supported`
         );
         await discardQueueItem(item.id!);
         continue;

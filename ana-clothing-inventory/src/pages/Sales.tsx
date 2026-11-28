@@ -1,7 +1,7 @@
 // Sales — step-flow form with low-stock warnings using shadcn components
 import { useEffect, useState } from "react"
 import { AlertTriangle, ShoppingCart, ScanLine } from "lucide-react"
-import { getSelectableProducts, getSelectableVariantsByProduct, getAllVariants } from "../engine/queries"
+import { getAllProductsAlphabetical, getVariantsByProduct, getAllVariants } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { recordSale } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -31,17 +31,17 @@ export default function Sales() {
 
   useEffect(() => { getAllVariants().then(setAllVariants) }, [])
 
-  useEffect(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }, [])
+  useEffect(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }, [])
 
   // Re-load product list whenever the sync engine pulls remote changes
   useEffect(() => onSyncPulled(() => {
-    getSelectableProducts().then((all) => { setProducts(all); setLoading(false) })
+    getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) })
     getAllVariants().then(setAllVariants)
   }), [])
 
   function onProductChange(id: string) {
     setPId(id); setVId(""); setCurrentStock(null); setErrors({})
-    if (id) { getSelectableVariantsByProduct(id).then(setVariants) } else setVariants([])
+    if (id) { getVariantsByProduct(id).then(setVariants) } else setVariants([])
   }
 
   function onVariantChange(id: string) {
@@ -94,7 +94,7 @@ export default function Sales() {
       setMessage({ type: "error", text: `❌ No variant found for barcode: ${code}` })
       return
     }
-    const variantList = await getSelectableVariantsByProduct(matched.product_id)
+    const variantList = await getVariantsByProduct(matched.product_id)
     setVariants(variantList)
     setPId(matched.product_id)
     setVId(matched.id)

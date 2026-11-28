@@ -1,7 +1,7 @@
 // Adjustments — record inventory corrections (add or remove)
 import { useEffect, useState } from "react"
 import { SlidersHorizontal, Plus, Minus } from "lucide-react"
-import { getSelectableProducts, getSelectableVariantsByProduct } from "../engine/queries"
+import { getAllProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { recordAdjustment, stockIn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -29,13 +29,13 @@ export default function Adjustments() {
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState<{ qty?: string; variant?: string }>({})
 
-  useEffect(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }, [])
+  useEffect(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }, [])
   // Re-load whenever the sync engine pulls remote changes
-  useEffect(() => onSyncPulled(() => { getSelectableProducts().then((all) => { setProducts(all); setLoading(false) }) }), [])
+  useEffect(() => onSyncPulled(() => { getAllProductsAlphabetical().then((all) => { setProducts(all); setLoading(false) }) }), [])
 
   function onProductChange(id: string) {
     setPId(id); setVId(""); setCurrentStock(null); setErrors({})
-    if (id) { getSelectableVariantsByProduct(id).then(setVariants) } else setVariants([])
+    if (id) { getVariantsByProduct(id).then(setVariants) } else setVariants([])
   }
 
   function onVariantChange(id: string) {

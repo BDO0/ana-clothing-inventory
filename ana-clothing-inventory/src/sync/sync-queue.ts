@@ -98,8 +98,8 @@ export async function getFailedItems(): Promise<SyncQueueItem[]> {
  * Delete a queue row without sending it anywhere.
  *
  * Used only for legacy hard-delete rows (PRODUCT_DELETE / VARIANT_DELETE) that
- * an older build queued. Archiving replaced deletes, and a shared ledger must
- * never be destroyed by a stale queue item, so those rows are dropped locally.
+ * an older build queued. A shared ledger must never be destroyed by a stale
+ * queue item, so those rows are dropped locally.
  */
 export async function discardQueueItem(queueId: number): Promise<void> {
   await db.sync_queue.delete(queueId);

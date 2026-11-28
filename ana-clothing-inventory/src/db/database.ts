@@ -150,15 +150,6 @@ function sameVariant(a: Variant, b: Variant): boolean {
 }
 
 /**
- * The `archived` flag is local-only (it has no server column), so it must be
- * carried over from the local row onto every cloud copy — otherwise the next
- * pull would silently un-archive everything.
- */
-function keepArchived<T extends { archived?: boolean }>(remote: T, local: T | undefined): T {
-  return local?.archived ? { ...remote, archived: true } : remote;
-}
-
-/**
  * Merge remote data from Supabase into the local database using upsert (bulkPut).
  * This is safe to call at any time — it will NOT wipe local data.
  * Records from the cloud are marked synced=true.
@@ -228,14 +219,10 @@ export async function mergeFromCloud(
         .map((e) => e.id);
 
       if (productsToWrite.length > 0) {
-        await db.products.bulkPut(
-          productsToWrite.map((p) => keepArchived(p, localProducts.get(p.id)))
-        );
+        await db.products.bulkPut(productsToWrite);
       }
       if (variantsToWrite.length > 0) {
-        await db.variants.bulkPut(
-          variantsToWrite.map((v) => keepArchived(v, localVariants.get(v.id)))
-        );
+        await db.variants.bulkPut(variantsToWrite);
       }
       if (eventsToWrite.length > 0) await db.inventory_events.bulkPut(eventsToWrite);
       for (const id of staleFlags) {
@@ -358,21 +345,6 @@ export async function updateProduct(id: string, updates: Partial<Omit<Product, "
   }
 }
 
-/**
- * Archive (or restore) a product. This is the ONLY way to retire a product:
- * a hard delete cascaded through variants and the inventory ledger, which is
- * append-only and shared with every device.
- *
- * Archiving is a local-only flag — it is deliberately not queued and does not
- * touch `synced`, so it cannot fight the pull loop.
- */
-export async function archiveProduct(id: string, archived: boolean = true): Promise<void> {
-  const product = await db.products.get(id);
-  if (!product) throw new Error("Product not found");
-  if (!!product.archived === archived) return;
-  await db.products.update(id, { archived });
-}
-
 export async function updateVariant(id: string, updates: Partial<Omit<Variant, "id" | "product_id">>): Promise<void> {
   const variant = await db.variants.get(id);
   if (!variant) throw new Error("Variant not found");
@@ -397,7 +369,7 @@ export async function updateVariant(id: string, updates: Partial<Omit<Variant, "
     }
   }
 
-  // Nothing server-visible changed (e.g. only `archived`) — no push needed.
+  // Nothing server-visible changed — no push needed.
   if (Object.keys(patch).length === 1) return;
 
   await db.sync_queue.add({
@@ -408,15 +380,4 @@ export async function updateVariant(id: string, updates: Partial<Omit<Variant, "
     created_at: Date.now(),
   });
   triggerSync();
-}
-
-/**
- * Archive (or restore) a variant — see archiveProduct(). Never deletes the
- * variant's events.
- */
-export async function archiveVariant(id: string, archived: boolean = true): Promise<void> {
-  const variant = await db.variants.get(id);
-  if (!variant) throw new Error("Variant not found");
-  if (!!variant.archived === archived) return;
-  await db.variants.update(id, { archived });
 }
