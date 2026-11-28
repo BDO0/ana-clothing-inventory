@@ -8,8 +8,14 @@
 //   • Sellers come first; idle variants are alphabetical.
 //   • The month total is visible at the top, in the toolbar and in the sticky
 //     footer row, so it is never scrolled away.
-//   • CSV export uses the identical rule as the screen (totalSales > 0), so the
-//     file never disagrees with what the user is looking at.
+//   • CSV export uses the identical rule as the screen (the rows and columns
+//     on screen, subtotalled), so the file never disagrees with what the user
+//     is looking at.
+//
+// The four KPI cards double as lenses on the matrix: Selling Items shows only
+// sellers, Days With Sales hides the days that had no sales, Top Seller shows
+// that product's whole group, Units Sold returns to the whole month. The month
+// total in the header never changes — only the footer subtotal does.
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
@@ -24,6 +30,7 @@ import {
   Table2,
   Tag,
   TrendingUp,
+  X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -35,6 +42,16 @@ import { downloadCsv, type CsvCell } from "../lib/csv"
 import { monthBounds, parseMonthInput, toDateInput, toMonthInput } from "../lib/date-range"
 
 const pad2 = (n: number) => String(n).padStart(2, "0")
+
+/** Which KPI card is narrowing the matrix. "all" = the whole month. */
+type LedgerFocus = "all" | "selling" | "days" | "top"
+
+const FOCUS_LABELS: Record<LedgerFocus, string> = {
+  all: "Whole month",
+  selling: "Only items that sold",
+  days: "Only days with sales",
+  top: "Top seller's product",
+}
 
 function matchesSearch(row: LedgerRow, term: string): boolean {
   if (!term) return true
@@ -97,6 +114,15 @@ export default function Ledger() {
   const month = currentDate.getMonth()
   const { daysInMonth, start: monthStart, end: monthEnd } = monthBounds(year, month)
   const monthName = currentDate.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+  const monthKey = `${year}-${pad2(month + 1)}`
+
+  // A lens belongs to the month it was applied to, so changing month starts
+  // clean — the stored month key makes the reset a derivation, not an effect.
+  const [lensState, setLensState] = useState<{ monthKey: string; lens: LedgerFocus }>(
+    () => ({ monthKey, lens: "all" })
+  )
+  const focus: LedgerFocus = lensState.monthKey === monthKey ? lensState.lens : "all"
+  const setFocus = (next: LedgerFocus) => setLensState({ monthKey, lens: next })
 
   const days = useMemo(
     () => Array.from({ length: daysInMonth }, (_, i) => i + 1),
@@ -140,19 +166,35 @@ export default function Ledger() {
   // months does not flash a skeleton over data the user is reading.
   const data = snapshot && snapshot.year === year && snapshot.month === month ? snapshot : null
 
-  const { rows, sellingCount } = useMemo(() => {
-    if (!data) return { rows: [] as LedgerRow[], sellingCount: 0 }
+  const { rows, sellingCount, totalCount } = useMemo(() => {
+    if (!data) return { rows: [] as LedgerRow[], sellingCount: 0, totalCount: 0 }
     const term = search.trim().toLowerCase()
-    const selling = data.selling.filter((row) => matchesSearch(row, term))
-    const idle = data.idle.filter((row) => matchesSearch(row, term))
+
+    // The lens chooses the pool; the search box and the toggle narrow it further.
+    const topProductId = data.topSeller?.productId
+    const pool =
+      focus === "top"
+        ? [...data.selling, ...data.idle].filter((row) =>
+            topProductId ? row.productId === topProductId : false
+          )
+        : focus === "selling"
+          ? data.selling
+          : [...data.selling, ...data.idle]
+
+    const matched = pool.filter((row) => matchesSearch(row, term))
+    const selling = matched.filter((row) => row.totalSales > 0)
+    const idle = matched.filter((row) => row.totalSales === 0)
     // While searching, idle rows stay reachable even with the toggle on —
     // otherwise a search for an item that did not sell returns "nothing".
-    const showIdle = term.length > 0 || !onlySelling
+    // The Top Seller lens keeps the winner's idle siblings for context, but the
+    // Selling Items lens means only sellers.
+    const showIdle = focus === "selling" ? false : term.length > 0 || !onlySelling || focus === "top"
     return {
       rows: showIdle ? [...selling, ...idle] : selling,
       sellingCount: selling.length,
+      totalCount: data.selling.length + data.idle.length,
     }
-  }, [data, search, onlySelling])
+  }, [data, search, onlySelling, focus])
 
   const visibleTotals = useMemo(() => {
     const daily: Record<number, number> = {}
@@ -164,6 +206,19 @@ export default function Ledger() {
     }
     return { daily, grand }
   }, [rows, days])
+
+  /**
+   * Day columns on screen. The "Days With Sales" lens drops the days that had
+   * no sales at all — no row can have a value there, so nothing is lost and the
+   * matrix fits without horizontal scrolling.
+   */
+  const dayColumns = useMemo(
+    () =>
+      focus === "days" && data
+        ? days.filter((day) => (data.dailyTotals[day] ?? 0) > 0)
+        : days,
+    [focus, data, days]
+  )
 
   const monthOptions = useMemo(
     () => buildMonthOptions(salesRange, year, month),
@@ -178,6 +233,22 @@ export default function Ledger() {
 
   const shiftMonth = (delta: number) => {
     setCurrentDate(new Date(year, month + delta, 1))
+  }
+
+  /** A card click applies its lens; clicking the active card returns to the month. */
+  const toggleFocus = (next: LedgerFocus) => {
+    setFocus(focus === next ? "all" : next)
+  }
+
+  const clearFilters = () => {
+    setFocus("all")
+    setSearch("")
+  }
+
+  /** "Show the hidden items" — an explicit reset to the whole month. */
+  const revealIdle = () => {
+    setOnlySelling(false)
+    setFocus("all")
   }
 
   const goToMonth = (value: string) => {
@@ -202,21 +273,28 @@ export default function Ledger() {
   }
 
   /**
-   * Export the month's sales matrix.
+   * Export the matrix exactly as it is on screen.
    *
-   * Deliberately sales-only (`totalSales > 0`), matching the screen: a month
+   * Screen rule: the rows and day columns you can see, subtotalled — a month
    * with no sales produces a header plus a zero TOTAL row, not a wall of
    * zeroes. Stock movements live in the History export.
    */
   const exportMatrix = () => {
     if (!data) return
-    const header: CsvCell[] = ["Product", "Variant", "SKU", "Stock", ...days.map(String), "Total"]
-    const body: CsvCell[][] = data.selling.map((row) => [
+    const header: CsvCell[] = [
+      "Product",
+      "Variant",
+      "SKU",
+      "Stock",
+      ...dayColumns.map(String),
+      "Total",
+    ]
+    const body: CsvCell[][] = rows.map((row) => [
       row.pName,
       row.vDetails,
       row.sku,
       row.currentStock,
-      ...days.map((day) => row.dailySales[day] ?? 0),
+      ...dayColumns.map((day) => row.dailySales[day] ?? 0),
       row.totalSales,
     ])
     const totalRow: CsvCell[] = [
@@ -224,13 +302,14 @@ export default function Ledger() {
       "",
       "",
       "",
-      ...days.map((day) => data.dailyTotals[day] ?? 0),
-      data.grandTotal,
+      ...dayColumns.map((day) => visibleTotals.daily[day] ?? 0),
+      visibleTotals.grand,
     ]
 
     downloadCsv(`ledger_${year}-${pad2(month + 1)}_sales.csv`, [
       ["Monthly Sales Ledger", monthName],
       ["Exported", new Date().toLocaleString()],
+      ...(focus === "all" ? [] : [["Filtered by", FOCUS_LABELS[focus]]]),
       [],
       header,
       ...body,
@@ -238,22 +317,24 @@ export default function Ledger() {
     ])
   }
 
-  /** Export a per-variant summary of the month. */
+  /** Export a per-variant summary of what is on screen. */
   const exportSummary = () => {
     if (!data) return
+    const stockShown = rows.reduce((sum, row) => sum + row.currentStock, 0)
     downloadCsv(`ledger_${year}-${pad2(month + 1)}_summary.csv`, [
       ["Monthly Sales Summary", monthName],
       ["Exported", new Date().toLocaleString()],
+      ...(focus === "all" ? [] : [["Filtered by", FOCUS_LABELS[focus]]]),
       [],
       ["Product", "Variant", "SKU", "Units Sold", "Stock Left"],
-      ...data.selling.map((row) => [
+      ...rows.map((row) => [
         row.pName,
         row.vDetails,
         row.sku,
         row.totalSales,
         row.currentStock,
       ]),
-      ["TOTAL", "", "", data.grandTotal, data.totalUnitsInStock],
+      ["TOTAL", "", "", visibleTotals.grand, stockShown],
     ])
   }
 
@@ -344,13 +425,15 @@ export default function Ledger() {
         </div>
       </div>
 
-      {/* KPI strip */}
+      {/* KPI strip — each card is a lens on the matrix below */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 flex-shrink-0">
         <StatCard
           label="Units Sold"
           value={data ? data.grandTotal : "—"}
           icon={ShoppingBag}
           description={`${monthName}`}
+          onClick={() => setFocus("all")}
+          hint="Show the whole month"
         />
         <StatCard
           label="Selling Items"
@@ -358,6 +441,9 @@ export default function Ledger() {
           accent="success"
           icon={Tag}
           description={data ? `${data.sellingProducts} product(s) · ${data.idle.length} idle` : undefined}
+          onClick={() => toggleFocus("selling")}
+          active={focus === "selling"}
+          hint="Show only the items that sold"
         />
         <StatCard
           label="Days With Sales"
@@ -365,6 +451,9 @@ export default function Ledger() {
           accent="muted"
           icon={Calendar}
           description={data ? `of ${data.daysInMonth} days in ${monthName}` : undefined}
+          onClick={() => toggleFocus("days")}
+          active={focus === "days"}
+          hint="Hide the days that had no sales"
         />
         <StatCard
           label="Top Seller"
@@ -372,6 +461,9 @@ export default function Ledger() {
           accent="warning"
           icon={TrendingUp}
           description={data?.topSeller ? `${data.topSeller.pName} · ${data.topSeller.vDetails}` : "No sales this month"}
+          onClick={() => toggleFocus("top")}
+          active={focus === "top"}
+          hint="Show only the top seller's product"
         />
       </div>
 
@@ -423,6 +515,27 @@ export default function Ledger() {
             <span>units</span>
           </div>
         </div>
+
+        {/* Lens strip — only when something is narrowing the matrix */}
+        {focus !== "all" && (
+          <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border bg-accent/[0.04] px-2.5 py-1.5 text-[11px] text-muted">
+            <span className="font-semibold text-accent">{FOCUS_LABELS[focus]}</span>
+            {data && (
+              <span>
+                · <strong className="text-text">{rows.length}</strong> of {totalCount} items ·{" "}
+                <strong className="text-text">{visibleTotals.grand}</strong> of {data.grandTotal} units
+                {focus === "days" && ` · ${dayColumns.length} of ${days.length} days`}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold text-muted transition-colors hover:text-accent"
+            >
+              <X size={11} /> Clear
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 custom-scrollbar">
           {!data ? (
@@ -479,7 +592,7 @@ export default function Ledger() {
                   <th className="min-w-[64px] border-b border-r border-border bg-surface p-3 text-center font-semibold text-text md:sticky md:left-[240px] md:z-30 md:min-w-[80px]">
                     Stock
                   </th>
-                  {days.map((day) => (
+                  {dayColumns.map((day) => (
                     <th
                       key={day}
                       className="min-w-[36px] border-b border-border bg-black/[0.01] p-2 text-center font-medium text-muted"
@@ -495,7 +608,7 @@ export default function Ledger() {
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={days.length + 3} className="p-8 text-center">
+                    <td colSpan={dayColumns.length + 3} className="p-8 text-center">
                       {data.selling.length === 0 && search.trim() === "" ? (
                         <div className="flex flex-col items-center gap-2">
                           <p className="m-0 text-[13px] text-muted">
@@ -525,7 +638,7 @@ export default function Ledger() {
                           {data.idle.length > 0 && (
                             <button
                               type="button"
-                              onClick={() => setOnlySelling(false)}
+                              onClick={revealIdle}
                               className="text-[11px] font-semibold text-muted transition-colors hover:text-accent"
                             >
                               + {data.idle.length} item{data.idle.length === 1 ? "" : "s"} with no
@@ -584,7 +697,7 @@ export default function Ledger() {
                             {row.currentStock}
                           </span>
                         </td>
-                        {days.map((day) => {
+                        {dayColumns.map((day) => {
                           const value = row.dailySales[day] ?? 0
                           return (
                             <td
@@ -616,12 +729,12 @@ export default function Ledger() {
                       </tr>
                     ))}
 
-                    {onlySelling && search.trim() === "" && data.idle.length > 0 && (
+                    {onlySelling && focus === "all" && search.trim() === "" && data.idle.length > 0 && (
                       <tr>
-                        <td colSpan={days.length + 3} className="border-t border-border p-2 text-center">
+                        <td colSpan={dayColumns.length + 3} className="border-t border-border p-2 text-center">
                           <button
                             type="button"
-                            onClick={() => setOnlySelling(false)}
+                            onClick={revealIdle}
                             className="text-[11px] font-semibold text-muted transition-colors hover:text-accent"
                           >
                             + {data.idle.length} item{data.idle.length === 1 ? "" : "s"} with no
@@ -633,12 +746,12 @@ export default function Ledger() {
 
                     <tr className="sticky bottom-0 z-20 bg-surface shadow-[0_-2px_5px_-2px_rgba(0,0,0,0.05)]">
                       <td className="sticky left-0 z-30 min-w-[160px] max-w-[160px] border-t-2 border-r border-border bg-surface p-3 font-semibold text-text shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] md:min-w-[240px] md:max-w-[240px]">
-                        Daily Totals
+                        {focus === "all" ? "Daily Totals" : "Subtotal"}
                       </td>
                       <td className="min-w-[64px] border-t-2 border-r border-border bg-surface p-3 text-center text-xs font-medium text-muted md:sticky md:left-[240px] md:z-30 md:min-w-[80px]">
                         {rows.length} shown
                       </td>
-                      {days.map((day) => {
+                      {dayColumns.map((day) => {
                         const value = visibleTotals.daily[day]
                         return (
                           <td

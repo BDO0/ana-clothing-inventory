@@ -98,4 +98,112 @@ describe("Ledger page", () => {
       expect(screen.getByText(/No sales recorded in/i)).toBeInTheDocument();
     });
   });
+
+  // ---------------------------------------------------------------
+  // KPI cards as lenses — they narrow the matrix, they never change it
+  // ---------------------------------------------------------------
+
+  /** The KPI cards are buttons whose accessible name starts with the label. */
+  const kpi = (label: string) =>
+    screen.getByRole("button", { name: new RegExp(`^${label}`, "i") });
+
+  it("the Selling Items card hides idle rows even with the toggle off", async () => {
+    const productId = await createProduct({ name: "Lens Hoodie" });
+    const seller = await createVariant({ product_id: productId, size: "M", color: "Black", sku: "LH-M" });
+    const idle = await createVariant({ product_id: productId, size: "L", color: "Black", sku: "LH-L" });
+
+    await stockIn(seller, 10, "Opening");
+    await stockIn(idle, 10, "Opening");
+    await recordSale(seller, 2, "Walk-in");
+
+    renderLedger();
+
+    await waitFor(() => {
+      expect(screen.getByText("M / Black")).toBeInTheDocument();
+    });
+
+    // Turn the toggle off so the idle row is on screen to begin with.
+    await userEvent.click(screen.getByRole("button", { name: "Only selling items" }));
+    await waitFor(() => {
+      expect(screen.getByText("L / Black")).toBeInTheDocument();
+    });
+
+    // The lens wins over the toggle: only sellers, and it says so.
+    await userEvent.click(kpi("Selling Items"));
+    await waitFor(() => {
+      expect(screen.queryByText("L / Black")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("M / Black")).toBeInTheDocument();
+    expect(kpi("Selling Items")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Only items that sold")).toBeInTheDocument();
+    expect(screen.getByText("Subtotal")).toBeInTheDocument();
+    expect(screen.queryByText("Daily Totals")).not.toBeInTheDocument();
+
+    // Clicking the active card again clears the lens (the toggle stays off).
+    await userEvent.click(kpi("Selling Items"));
+    await waitFor(() => {
+      expect(screen.getByText("L / Black")).toBeInTheDocument();
+    });
+    expect(kpi("Selling Items")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("Daily Totals")).toBeInTheDocument();
+  });
+
+  it("the Top Seller card isolates the winner's whole product group", async () => {
+    const winner = await createProduct({ name: "Winner Tee" });
+    const other = await createProduct({ name: "Other Tee" });
+    const winnerSold = await createVariant({ product_id: winner, size: "M", color: "Red", sku: "WT-M" });
+    const winnerIdle = await createVariant({ product_id: winner, size: "S", color: "Red", sku: "WT-S" });
+    const otherSold = await createVariant({ product_id: other, size: "M", color: "Blue", sku: "OT-M" });
+
+    for (const id of [winnerSold, winnerIdle, otherSold]) await stockIn(id, 20, "Opening");
+    await recordSale(winnerSold, 5, "Walk-in");
+    await recordSale(otherSold, 1, "Walk-in");
+
+    renderLedger();
+
+    await waitFor(() => {
+      expect(screen.getByText("M / Red")).toBeInTheDocument();
+    });
+    expect(screen.getByText("M / Blue")).toBeInTheDocument();
+    expect(screen.queryByText("S / Red")).not.toBeInTheDocument();
+
+    await userEvent.click(kpi("Top Seller"));
+
+    // The loser disappears…
+    await waitFor(() => {
+      expect(screen.queryByText("M / Blue")).not.toBeInTheDocument();
+    });
+    // …and the winner's siblings come along, even though they never sold.
+    expect(screen.getByText("M / Red")).toBeInTheDocument();
+    expect(screen.getByText("S / Red")).toBeInTheDocument();
+    expect(screen.getByText("Top seller's product")).toBeInTheDocument();
+  });
+
+  it("the Days With Sales card drops the day columns that had no sales", async () => {
+    const productId = await createProduct({ name: "Day Tee" });
+    const variantId = await createVariant({ product_id: productId, size: "M", color: "Grey", sku: "DT-M" });
+    await stockIn(variantId, 9, "Opening");
+    await recordSale(variantId, 3, "Walk-in");
+
+    const now = new Date();
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+    renderLedger();
+
+    await waitFor(() => {
+      expect(screen.getByText("M / Grey")).toBeInTheDocument();
+    });
+    // Product Variant + Stock + every day + Total.
+    expect(screen.getAllByRole("columnheader")).toHaveLength(daysInMonth + 3);
+
+    await userEvent.click(kpi("Days With Sales"));
+
+    // Only the day the sale happened on survives.
+    await waitFor(() => {
+      expect(screen.getAllByRole("columnheader")).toHaveLength(4);
+    });
+    expect(screen.getByText(new RegExp(`1 of ${daysInMonth} days`))).toBeInTheDocument();
+    // The rows themselves are untouched — the lens only narrows the columns.
+    expect(screen.getByText("M / Grey")).toBeInTheDocument();
+  });
 });
