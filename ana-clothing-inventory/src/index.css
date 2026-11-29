@@ -185,3 +185,21 @@
   position: absolute;
   animation: scanLine 2s ease-in-out infinite;
 }
+
+/* Clean print layout for stock sheets and reports */
+@media print {
+  aside,
+  header.sticky,
+  .no-print {
+    display: none !important;
+  }
+
+  body,
+  #root,
+  main {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+}
