@@ -25,6 +25,14 @@ const dotColors: Record<SyncState, string> = {
   unknown: "bg-muted",
 }
 
+const syncLabels: Record<SyncState, string> = {
+  synced: "Synced",
+  syncing: "Syncing",
+  offline: "Offline",
+  unconfigured: "Local only",
+  error: "Sync error",
+  unknown: "Checking",
+}
 
 export default function Topbar({ title, onMenuClick }: TopbarProps) {
   const [syncState, setSyncState] = useState<SyncState>("unknown")
@@ -35,37 +43,29 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
     async function check() {
       try {
         const metrics = await getSyncMetrics()
-        
+
         // Also check if there's an actual error we can display
         const { db } = await import("../../db/database")
         const stuck = await db.sync_queue.where("status").anyOf("PENDING", "FAILED").toArray()
-        const retried = stuck.filter(i => (i.retries ?? 0) > 0)
-        
+        const retried = stuck.filter((i) => (i.retries ?? 0) > 0)
+
         if (!metrics.isOnline) {
           setSyncState("offline")
           setErrorMsg("")
-        }
-        else if (!metrics.isConfigured) {
+        } else if (!metrics.isConfigured) {
           setSyncState("unconfigured")
           setErrorMsg("")
-        }
-        else if (retried.length > 0) {
+        } else if (retried.length > 0) {
           setSyncState("error")
-          // If we attached an error_msg in markFailed, show it. Otherwise show generic.
           const msg = retried[0].error_msg || `Failing to sync ${retried[0].type}`
           setErrorMsg(msg)
-        }
-        // Incoming changes can fail while the outbound queue is empty, which
-        // used to display a cheerful "Synced" while the device received nothing.
-        else if (metrics.lastPullError) {
+        } else if (metrics.lastPullError) {
           setSyncState("error")
           setErrorMsg(`Pull failed: ${metrics.lastPullError}`)
-        }
-        else if (metrics.retryQueueSize > 0) {
+        } else if (metrics.retryQueueSize > 0) {
           setSyncState("syncing")
           setErrorMsg("")
-        }
-        else {
+        } else {
           setSyncState("synced")
           setErrorMsg("")
         }
@@ -79,14 +79,6 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
     return () => clearInterval(interval)
   }, [])
 
-  /**
-   * Re-queue every FAILED item and push immediately. Until now a failed write
-   * was invisible and unrecoverable from the UI: the queue only retried items
-   * that were already 10 minutes old, and nothing told the user it was stuck.
-   *
-   * Also re-queues local events that lost their queue row, which would
-   * otherwise never leave this device.
-   */
   async function handleRetry() {
     if (retrying) return
     setRetrying(true)
@@ -95,7 +87,7 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
       await requeueOrphanedEvents()
       await syncEngine.triggerImmediateSync()
     } catch {
-      // The chip keeps showing the failure; nothing useful to add here.
+      // The status bar keeps showing the failure; nothing useful to add here.
     } finally {
       setRetrying(false)
     }
@@ -108,60 +100,68 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
   }
 
   return (
-    <header className={cn(
-      "sticky top-0 z-50 flex items-center justify-between px-6 min-h-[48px]",
-      "bg-bg/85 backdrop-blur-[16px] border-b border-border"
-    )}>
-      <div className="flex items-center gap-3">
+    <header
+      className={cn(
+        "sticky top-0 z-50 flex items-center justify-between px-6 md:px-8 h-14",
+        "bg-bg border-b border-border"
+      )}
+    >
+      <div className="flex items-center gap-3 min-w-0">
         {onMenuClick && (
           <button
+            type="button"
             onClick={onMenuClick}
-            className="hidden max-md:flex bg-none border-none cursor-pointer text-text p-1.5 rounded-md"
+            className="hidden max-md:flex items-center justify-center w-8 h-8 rounded-lg text-muted hover:text-text hover:bg-text/[0.04] transition-colors duration-150"
             aria-label="Open menu"
           >
-            <Menu size={20} />
+            <Menu size={18} strokeWidth={1.5} />
           </button>
         )}
-        <h1 className="m-0 text-md font-semibold text-text tracking-tight">
+        <span className="text-sm font-medium text-text truncate">
           {title}
-        </h1>
+        </span>
       </div>
 
       <div className="flex items-center gap-4">
         {syncState === "error" ? (
-          <div className="flex items-center gap-1.5 text-xs text-error pl-2.5 pr-1 py-1 rounded-full bg-error/10 font-medium max-w-[360px]">
-            <span className="w-1.5 h-1.5 rounded-full inline-block flex-shrink-0 bg-error animate-pulse" />
-            <span className="truncate" title={errorMsg}>{errorMsg}</span>
+          <div className="flex items-center gap-2 text-xs text-error pl-2.5 pr-1.5 py-1 rounded-lg border border-error/20 bg-error/[0.06] max-w-[360px]">
+            <span className="w-1.5 h-1.5 rounded-full inline-block shrink-0 bg-error" />
+            <span className="truncate" title={errorMsg}>
+              {errorMsg}
+            </span>
             <button
+              type="button"
               onClick={handleRetry}
               disabled={retrying}
               title="Re-queue failed changes and sync now"
-              className="ml-1 flex items-center gap-1 flex-shrink-0 rounded-full bg-error/15 hover:bg-error/25 px-2 py-0.5 font-semibold disabled:opacity-60 transition-colors"
+              className="ml-1 flex items-center gap-1 shrink-0 rounded-md bg-error/10 hover:bg-error/20 px-2 py-0.5 font-medium disabled:opacity-60 transition-colors duration-150"
             >
-              <RefreshCw size={10} className={retrying ? "animate-spin" : ""} />
+              <RefreshCw size={12} strokeWidth={1.5} className={retrying ? "animate-spin" : ""} />
               {retrying ? "Retrying" : "Retry"}
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 text-xs text-muted px-2.5 py-1 rounded-full bg-black/3">
-            <span className={cn("w-1.5 h-1.5 rounded-full inline-block flex-shrink-0", dotColors[syncState])} />
-            {syncState === "syncing" ? "Syncing..." : (syncState === "synced" ? "Synced" : syncState)}
+          <div className="flex items-center gap-2 text-xs text-muted">
+            <span className={cn("w-1.5 h-1.5 rounded-full inline-block shrink-0", dotColors[syncState])} />
+            <span>{syncLabels[syncState]}</span>
           </div>
         )}
-        
+
         {isAuthEnabled() && (
-          <button 
+          <button
+            type="button"
             onClick={handleLogout}
-            className="flex items-center justify-center w-7 h-7 rounded-full bg-error/10 text-error hover:bg-error/20 transition-colors"
-            title="Sign Out"
+            className="flex items-center justify-center w-8 h-8 rounded-lg text-muted hover:text-error hover:bg-error/10 transition-colors duration-150"
+            title="Sign out"
+            aria-label="Sign out"
           >
-            <LogOut size={12} strokeWidth={2.5} />
+            <LogOut size={16} strokeWidth={1.5} />
           </button>
         )}
 
         {/* Avatar */}
         <div
-          className="w-[30px] h-[30px] rounded-full bg-accent text-white flex items-center justify-center text-xs font-bold tracking-wider"
+          className="w-8 h-8 rounded-full bg-accent text-white flex items-center justify-center text-xs font-medium select-none"
           title={`Build ${BUILD_ID}`}
         >
           A

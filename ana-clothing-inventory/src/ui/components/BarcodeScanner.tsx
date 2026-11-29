@@ -28,7 +28,7 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
         const videoDevices = devices.filter(d => d.kind === 'videoinput')
 
         if (videoDevices.length === 0) {
-          setErrorMsg("No camera found on this device.")
+          setErrorMsg("No camera found on this device")
           setStatus("error")
           return
         }
@@ -75,16 +75,18 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 bg-black/80">
         <div className="flex items-center gap-2 text-white">
-          <Camera size={18} />
-          <span className="font-semibold text-sm">Scan Barcode / QR Code</span>
+          <Camera size={16} strokeWidth={1.5} />
+          <span className="font-medium text-sm">Scan barcode or QR code</span>
         </div>
         <Button
+          type="button"
           variant="ghost"
           size="sm"
+          aria-label="Close scanner"
           className="text-white hover:bg-white/10 h-8 w-8 p-0"
           onClick={() => { cleanup(); onClose() }}
         >
-          <X size={18} />
+          <X size={16} strokeWidth={1.5} />
         </Button>
       </div>
 
@@ -102,12 +104,12 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="relative w-64 h-64">
               {/* Corner marks */}
-              <div className="absolute top-0 left-0 w-8 h-8 border-t-2 border-l-2 border-[#6B2A1F] rounded-tl" />
-              <div className="absolute top-0 right-0 w-8 h-8 border-t-2 border-r-2 border-[#6B2A1F] rounded-tr" />
-              <div className="absolute bottom-0 left-0 w-8 h-8 border-b-2 border-l-2 border-[#6B2A1F] rounded-bl" />
-              <div className="absolute bottom-0 right-0 w-8 h-8 border-b-2 border-r-2 border-[#6B2A1F] rounded-br" />
+              <div className="absolute top-0 left-0 w-8 h-8 border-t-2 border-l-2 border-accent rounded-tl-md" />
+              <div className="absolute top-0 right-0 w-8 h-8 border-t-2 border-r-2 border-accent rounded-tr-md" />
+              <div className="absolute bottom-0 left-0 w-8 h-8 border-b-2 border-l-2 border-accent rounded-bl-md" />
+              <div className="absolute bottom-0 right-0 w-8 h-8 border-b-2 border-r-2 border-accent rounded-br-md" />
               {/* Animated scan line */}
-              <div className="absolute left-2 right-2 h-0.5 bg-[#6B2A1F]/80 animate-scan-line" />
+              <div className="absolute left-2 right-2 h-0.5 bg-accent/80 animate-scan-line" />
             </div>
           </div>
         )}
@@ -115,19 +117,20 @@ export default function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps)
         {/* Loading state */}
         {status === "loading" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 text-white gap-3">
-            <Loader2 size={36} className="animate-spin text-[#6B2A1F]" />
-            <span className="text-sm">Starting camera…</span>
+            <Loader2 size={28} strokeWidth={1.5} className="animate-spin text-accent" />
+            <span className="text-sm">Starting camera</span>
           </div>
         )}
 
         {/* Error state */}
         {status === "error" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black text-white gap-4 px-6">
-            <Camera size={48} className="text-[#6B2A1F]" />
+            <Camera size={32} strokeWidth={1.5} className="text-white/60" />
             <p className="text-center text-sm text-white/80">{errorMsg}</p>
             <Button
+              type="button"
               variant="outline"
-              className="border-white/20 text-white hover:bg-white/10"
+              className="border-white/20 bg-transparent text-white hover:bg-white/10"
               onClick={() => { cleanup(); onClose() }}
             >
               Close

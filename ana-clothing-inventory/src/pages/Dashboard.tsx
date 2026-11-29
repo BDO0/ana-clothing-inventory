@@ -1,4 +1,4 @@
-// Dashboard — premium greeting, big numbers, activity timeline + sales chart
+// Dashboard — period overview, tabular KPI row, 7-day sales chart, and recent movement ledger
 import { useEffect, useState, useCallback } from "react"
 import { useNavigate } from "react-router-dom"
 import { getAllProducts, getAllVariants, getRecentEvents } from "../engine/queries"
@@ -13,23 +13,28 @@ import Timeline, { type TimelineEvent } from "../ui/components/Timeline"
 import StatCard from "../ui/components/StatCard"
 import { Skeleton } from "@/components/ui/skeleton"
 import { colors } from "../ui/tokens"
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts"
+import {
+  AreaChart,
+  Area,
+  CartesianGrid,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts"
 
-const greetings = ["Good morning", "Good afternoon", "Good evening"]
-
-function getGreeting(): string {
-  const h = new Date().getHours()
-  if (h < 12) return greetings[0]
-  if (h < 17) return greetings[1]
-  return greetings[2]
+interface SalesPoint {
+  date: string
+  sales: number
 }
 
 interface DashboardData {
   totalProducts: number
+  totalVariants: number
   totalStock: number
   recentEvents: InventoryEvent[]
   metrics: SyncMetrics
-  chartData: { date: string; sales: number }[]
+  chartData: SalesPoint[]
 }
 
 /** Pure read path — computes the dashboard payload without touching React state. */
@@ -45,32 +50,67 @@ async function fetchDashboardData(): Promise<DashboardData> {
   // One pass over the event log instead of one scan per variant.
   const totalStock = variants.reduce((sum, variant) => sum + (stockMap.get(variant.id) ?? 0), 0)
 
-  const chartData: { date: string; sales: number }[] = []
+  const chartData: SalesPoint[] = []
   for (let i = 6; i >= 0; i--) {
     const d = new Date(Date.now() - i * 86400000)
     const dateStr = d.toISOString().slice(0, 10)
     const daySales = await getDailySales(dateStr)
-    chartData.push({ date: d.toLocaleDateString("en", { month: "short", day: "numeric" }), sales: daySales.totalQuantity })
+    chartData.push({
+      date: d.toLocaleDateString("en", { month: "short", day: "numeric" }),
+      sales: daySales.totalQuantity,
+    })
   }
 
-  return { totalProducts: products.length, totalStock, recentEvents: events, metrics, chartData }
+  return {
+    totalProducts: products.length,
+    totalVariants: variants.length,
+    totalStock,
+    recentEvents: events,
+    metrics,
+    chartData,
+  }
+}
+
+interface SalesTooltipProps {
+  active?: boolean
+  payload?: { value?: number }[]
+  label?: string
+}
+
+function SalesTooltip({ active, payload, label }: SalesTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null
+  const value = payload[0]?.value ?? 0
+  return (
+    <div className="rounded-lg border border-border bg-surface px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.06)]">
+      <div className="font-mono text-[11px] text-muted">{label}</div>
+      <div className="mt-1 flex items-center gap-2">
+        <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+        <span className="font-mono text-sm font-medium text-text tabular-nums">
+          {value.toLocaleString()}
+        </span>
+        <span className="text-xs text-muted">
+          {value === 1 ? "unit" : "units"}
+        </span>
+      </div>
+    </div>
+  )
 }
 
 function Loader() {
   return (
-    <div>
-      <div className="mb-6">
-        <Skeleton className="h-6 w-[30%] mb-2" />
-        <Skeleton className="h-3 w-[20%]" />
+    <div className="space-y-8">
+      <div className="space-y-2">
+        <Skeleton className="h-8 w-48 rounded-lg" />
+        <Skeleton className="h-4 w-44 rounded-md" />
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-        <Skeleton className="h-[100px] rounded-xxl" />
-        <Skeleton className="h-[100px] rounded-xxl" />
-        <Skeleton className="h-[100px] rounded-xxl" />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Skeleton className="h-28 rounded-xl" />
+        <Skeleton className="h-28 rounded-xl" />
+        <Skeleton className="h-28 rounded-xl" />
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Skeleton className="h-[250px] rounded-xxl" />
-        <Skeleton className="h-[250px] rounded-xxl" />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <Skeleton className="lg:col-span-8 h-96 rounded-xl" />
+        <Skeleton className="lg:col-span-4 h-96 rounded-xl" />
       </div>
     </div>
   )
@@ -106,6 +146,26 @@ export default function Dashboard() {
   if (loading) return <Loader />
   if (!data) return null
 
+  const now = new Date()
+  const currentMonth = now.toLocaleDateString("en", { month: "long" })
+  const currentYear = now.getFullYear()
+
+  const syncStatus = !data.metrics.isOnline
+    ? { label: "Offline", dot: "bg-error", tone: "text-error" }
+    : !data.metrics.isConfigured
+      ? { label: "Local only", dot: "bg-muted", tone: "text-muted" }
+      : { label: "Synced", dot: "bg-success", tone: "text-muted" }
+
+  const totalWeekSales = data.chartData.reduce((sum, point) => sum + point.sales, 0)
+  const dateRangeLabel =
+    data.chartData.length >= 2
+      ? `${data.chartData[0].date} – ${data.chartData[data.chartData.length - 1].date}`
+      : undefined
+  const peakPoint =
+    totalWeekSales > 0
+      ? data.chartData.reduce((best, point) => (point.sales > best.sales ? point : best), data.chartData[0])
+      : null
+
   const timelineEvents: TimelineEvent[] = data.recentEvents.map((e) => ({
     id: e.id,
     type: e.type,
@@ -120,73 +180,148 @@ export default function Dashboard() {
   }))
 
   return (
-    <div className="space-y-6">
-      {/* Greeting + sync status */}
-      <div>
-        <h2 className="text-xl font-semibold text-text tracking-tight m-0">
-          {getGreeting()}.
-        </h2>
-        <p className="mt-1 text-[13px] text-muted m-0">
-          Inventory overview
-          <span className={[
-            "ml-2",
-            !data.metrics.isOnline ? "text-error" : !data.metrics.isConfigured ? "text-muted" : "text-success"
-          ].join(" ")}>
-            · {!data.metrics.isOnline ? "Offline" : !data.metrics.isConfigured ? "Local only" : "Synced"}
+    <div className="space-y-8">
+      {/* Period heading and sync context */}
+      <header className="space-y-1">
+        <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
+          {currentMonth}{" "}
+          <span className="text-muted font-normal">{currentYear}</span>
+        </h1>
+        <div className="flex items-center gap-2 text-[13px] text-muted">
+          <span>Inventory overview</span>
+          <span aria-hidden="true">·</span>
+          <span className={`inline-flex items-center gap-1.5 ${syncStatus.tone}`}>
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${syncStatus.dot}`} />
+            {syncStatus.label}
           </span>
-        </p>
-      </div>
+        </div>
+      </header>
 
-      {/* KPI grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* KPI row — equal-height compact stat cards */}
+      <section aria-label="Key inventory metrics" className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
-          label="Total Products"
+          label="Total products"
           value={data.totalProducts}
-          accent="accent"
+          description={`${data.totalVariants.toLocaleString()} ${data.totalVariants === 1 ? "variant" : "variants"} in catalog`}
         />
         <StatCard
-          label="Total Stock Units"
+          label="Total stock units"
           value={data.totalStock}
-          accent="success"
+          description="On hand across all variants"
         />
         <StatCard
-          label="Pending Sync"
+          label="Pending sync"
           value={data.metrics.retryQueueSize}
           accent={data.metrics.retryQueueSize > 0 ? "warning" : "muted"}
-          description={data.metrics.isOnline ? "Database online" : "Database offline"}
           warn={data.metrics.retryQueueSize > 0}
+          description={
+            !data.metrics.isOnline
+              ? "Offline — queued locally"
+              : data.metrics.retryQueueSize > 0
+                ? "Waiting to push"
+                : "All changes synced"
+          }
         />
-      </div>
+      </section>
 
-      {/* Two-column grid - Independent heights */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        <Card header={`Recent Activity (${data.recentEvents.length})`} className="flex flex-col">
-          <div className="max-h-[250px] overflow-y-auto custom-scrollbar pr-2 -mr-2">
-            <Timeline events={timelineEvents} />
+      {/* Asymmetric content grid — primary chart (2/3) + recent movement list (1/3) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Card
+          header="7-day sales"
+          meta={dateRangeLabel}
+          className="lg:col-span-8"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-6">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[28px] leading-none font-medium tabular-nums tracking-[-0.015em] text-text">
+                {totalWeekSales.toLocaleString()}
+              </span>
+              <span className="text-[13px] text-muted">
+                {totalWeekSales === 1 ? "unit sold" : "units sold"}
+              </span>
+            </div>
+            {peakPoint && (
+              <div className="font-mono text-xs text-muted tabular-nums">
+                Peak {peakPoint.date} · {peakPoint.sales.toLocaleString()}
+              </div>
+            )}
           </div>
-        </Card>
 
-        <Card header="7-Day Sales">
           {data.chartData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={180}>
-              <AreaChart data={data.chartData} margin={{ top: 8, right: 0, left: -20, bottom: 0 }}>
+            <ResponsiveContainer width="100%" height={280}>
+              <AreaChart
+                data={data.chartData}
+                margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+              >
                 <defs>
                   <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={colors.accent} stopOpacity={0.15} />
+                    <stop offset="0%" stopColor={colors.accent} stopOpacity={0.14} />
                     <stop offset="100%" stopColor={colors.accent} stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: colors.muted }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: colors.muted }} />
-                <Tooltip contentStyle={{ borderRadius: 8, border: `1px solid ${colors.border}`, boxShadow: "0 4px 12px rgba(0,0,0,0.08)", fontSize: 12, background: colors.surface }} />
-                <Area type="monotone" dataKey="sales" stroke={colors.accent} strokeWidth={2} fill="url(#salesGrad)" />
+                <CartesianGrid
+                  vertical={false}
+                  stroke={colors.border}
+                  strokeDasharray="3 3"
+                />
+                <XAxis
+                  dataKey="date"
+                  axisLine={false}
+                  tickLine={false}
+                  tickMargin={8}
+                  tick={{
+                    fontSize: 11,
+                    fill: colors.muted,
+                    fontFamily: "var(--font-mono)",
+                  }}
+                />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  width={36}
+                  allowDecimals={false}
+                  tick={{
+                    fontSize: 11,
+                    fill: colors.muted,
+                    fontFamily: "var(--font-mono)",
+                  }}
+                />
+                <Tooltip
+                  content={<SalesTooltip />}
+                  cursor={{ stroke: colors.border, strokeWidth: 1 }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="sales"
+                  stroke={colors.accent}
+                  strokeWidth={2}
+                  fill="url(#salesGrad)"
+                  activeDot={{
+                    r: 4,
+                    fill: colors.accent,
+                    stroke: colors.surface,
+                    strokeWidth: 2,
+                  }}
+                />
               </AreaChart>
             </ResponsiveContainer>
           ) : (
-            <div className="text-center py-5 text-muted text-[13px]">No sales data yet</div>
+            <div className="flex items-center justify-center h-[280px] text-muted text-[13px]">
+              No sales recorded in the last 7 days
+            </div>
           )}
         </Card>
-      </div>
+
+        <Card
+          header="Recent activity"
+          meta={data.recentEvents.length > 0 ? `${data.recentEvents.length} latest` : undefined}
+          className="lg:col-span-4"
+        >
+          <div className="max-h-[344px] overflow-y-auto pr-2 -mr-2">
+            <Timeline events={timelineEvents} />
+          </div>
+        </Card>
+      </section>
     </div>
   )
 }

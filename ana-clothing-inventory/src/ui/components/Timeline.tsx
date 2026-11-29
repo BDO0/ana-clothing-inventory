@@ -1,4 +1,4 @@
-// Timeline — event timeline with colored dots
+// Timeline — compact event ledger with semantic dots and tabular timestamps
 import { cn } from "@/lib/utils"
 
 export interface TimelineEvent {
@@ -24,21 +24,33 @@ const eventColors: Record<string, string> = {
 }
 
 const eventLabels: Record<string, string> = {
-  STOCK_IN: "STOCK_IN",
-  SALE: "SALE",
-  RETURN: "RETURN",
-  ADJUSTMENT: "ADJ",
+  STOCK_IN: "Stock in",
+  SALE: "Sale",
+  RETURN: "Return",
+  ADJUSTMENT: "Adjustment",
+}
+
+function formatEventTime(timestamp: number): string {
+  const date = new Date(timestamp)
+  const monthDay = date.toLocaleDateString("en", { month: "short", day: "numeric" })
+  const time = date.toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", hour12: false })
+  return `${monthDay}, ${time}`
 }
 
 export default function Timeline({ events, className }: TimelineProps) {
   if (events.length === 0) {
-    return <div className="text-center py-3 text-muted text-[13px]">No events</div>
+    return (
+      <div className="text-center py-8 text-muted text-[13px]">
+        No recent movements
+      </div>
+    )
   }
 
   return (
-    <div className={cn("space-y-0", className)}>
-      {events.map((event) => {
+    <div className={cn("flex flex-col", className)}>
+      {events.map((event, index) => {
         const clickable = typeof event.onSelect === "function"
+        const isLast = index === events.length - 1
         return (
           <div
             key={event.id}
@@ -57,30 +69,39 @@ export default function Timeline({ events, className }: TimelineProps) {
                 : undefined
             }
             className={cn(
-              "flex gap-3 pb-2",
-              clickable && "cursor-pointer rounded-md transition-colors hover:bg-black/[0.03]"
+              "flex gap-3 px-2 -mx-2 rounded-lg",
+              clickable &&
+                "cursor-pointer transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             )}
           >
-            <div className="flex flex-col items-center">
-              <div className={cn(
-                "w-2 h-2 rounded-full mt-1.5 flex-shrink-0",
-                eventColors[event.type] || "bg-muted/50"
-              )} />
-              <div className="w-px flex-1 bg-border min-h-[20px]" />
+            {/* Status dot and connector column */}
+            <div className="flex flex-col items-center pt-3 shrink-0 w-3">
+              <div
+                className={cn(
+                  "w-2 h-2 rounded-full shrink-0",
+                  eventColors[event.type] || "bg-muted/50"
+                )}
+              />
+              {!isLast && <div className="w-px flex-1 bg-border mt-1.5 min-h-[20px]" />}
             </div>
-            <div className="flex-1 pb-2 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className={cn(
-                  "text-[11px] font-semibold uppercase tracking-wider",
-                  eventColors[event.type] ? "text-text" : "text-muted"
-                )}>
-                  {eventLabels[event.type] || event.type}
+
+            {/* Event details */}
+            <div className={cn("flex-1 min-w-0 py-2", !isLast && "border-b border-border/60")}>
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className="text-[13px] font-medium text-text">
+                    {eventLabels[event.type] || event.type}
+                  </span>
+                  <span className="font-mono text-xs font-medium text-text tabular-nums">
+                    ×{event.quantity.toLocaleString()}
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-muted tabular-nums shrink-0">
+                  {formatEventTime(event.timestamp)}
                 </span>
-                <span className="text-xs font-bold text-text">×{event.quantity}</span>
               </div>
-              <div className="text-[12px] text-muted truncate">{event.label}</div>
-              <div className="text-[11px] text-muted/80">
-                {new Date(event.timestamp).toLocaleString()}
+              <div className="text-xs text-muted truncate mt-0.5">
+                {event.label}
               </div>
             </div>
           </div>

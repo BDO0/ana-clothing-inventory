@@ -32,6 +32,7 @@ import { onSyncPulled } from "../sync/sync-events"
 import { syncEngine } from "../sync/sync-engine"
 import type { Product, Variant } from "../db/models"
 import Card from "../ui/components/Card"
+import { Card as SurfaceCard } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -69,12 +70,19 @@ interface HistoryQuery {
   range: RangeState
 }
 
-// Static — defined once so it never invalidates the columns memo.
-const typeStyles: Record<string, string> = {
-  STOCK_IN: "bg-success/10 text-success",
-  SALE: "bg-error/10 text-error",
-  RETURN: "bg-warning/10 text-warning",
-  ADJUSTMENT: "bg-[#6B6661]/10 text-[#6B6661]",
+// Static — defined once so it never invalidates render loops.
+const typeDots: Record<string, string> = {
+  STOCK_IN: "bg-event-stock-in",
+  SALE: "bg-event-sale",
+  RETURN: "bg-event-return",
+  ADJUSTMENT: "bg-event-adjustment",
+}
+
+const typeLabels: Record<string, string> = {
+  STOCK_IN: "Stock in",
+  SALE: "Sale",
+  RETURN: "Return",
+  ADJUSTMENT: "Adjustment",
 }
 
 const RANGE_LABELS: { mode: Exclude<RangeMode, "custom">; label: string }[] = [
@@ -436,58 +444,62 @@ export default function History() {
   }
 
   const inputClass =
-    "flex h-9 w-full rounded-md border border-border bg-surface px-3 py-1 text-sm text-text shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-  const labelClass =
-    "block mb-1.5 font-semibold text-[11px] text-muted uppercase tracking-wider"
+    "flex h-9 w-full rounded-md border border-border bg-surface px-3 py-1 text-sm text-text shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+  const labelClass = "block mb-1.5 text-xs font-medium text-muted"
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-xl font-semibold text-text tracking-tight m-0">History</h2>
-          <p className="mt-1 text-[13px] text-muted m-0">
+    <div className="space-y-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1">
+          <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
+            History
+          </h1>
+          <p className="text-[13px] text-muted m-0">
             Every stock movement — {rangeLabel}
           </p>
         </div>
-        <Button variant="ghost" size="sm" onClick={handleResync} disabled={resyncing}>
-          <RefreshCw size={13} className={cn("mr-2", resyncing && "animate-spin")} />
-          {resyncing ? "Resyncing…" : "Resync from cloud"}
+        <Button type="button" variant="ghost" size="sm" onClick={handleResync} disabled={resyncing}>
+          <RefreshCw size={15} strokeWidth={1.5} className={cn(resyncing && "animate-spin")} />
+          {resyncing ? "Resyncing" : "Resync from cloud"}
         </Button>
-      </div>
+      </header>
 
-      <Card className="!p-0">
-        <div className="space-y-3 p-3">
+      <Card>
+        <div className="space-y-4">
           {/* Quick ranges — one click to the periods a shop actually reports on. */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {RANGE_LABELS.map(({ mode, label }) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => applyQuickRange(mode)}
-                aria-pressed={range.mode === mode}
-                className={cn(
-                  "rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors",
-                  range.mode === mode
-                    ? "border-accent/30 bg-accent/10 text-accent"
-                    : "border-border bg-surface text-muted hover:text-text"
-                )}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-bg border border-border">
+              {RANGE_LABELS.map(({ mode, label }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => applyQuickRange(mode)}
+                  aria-pressed={range.mode === mode}
+                  className={cn(
+                    "h-7 px-2.5 rounded-md text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    range.mode === mode
+                      ? "bg-surface text-text shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-border"
+                      : "text-muted hover:text-text border border-transparent"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {(pId || vId || filterType || range.mode !== "month") && (
               <button
                 type="button"
                 onClick={resetFilters}
-                className="ml-1 flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:text-error"
+                className="inline-flex items-center gap-1 rounded-md px-2 h-8 text-xs font-medium text-muted transition-colors duration-150 hover:text-text hover:bg-text/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                <X size={11} /> Clear
+                <X size={14} strokeWidth={1.5} />
+                Clear
               </button>
             )}
           </div>
 
-          <div className="flex flex-wrap items-end gap-2.5">
-            <div className="min-w-[150px] flex-1">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-[160px] flex-1">
               <label htmlFor="history-product" className={labelClass}>
                 Product
               </label>
@@ -497,7 +509,7 @@ export default function History() {
                 onChange={(event) => onProductChange(event.target.value)}
                 className={inputClass}
               >
-                <option value="">All Products</option>
+                <option value="">All products</option>
                 {products.map((product) => (
                   <option key={product.id} value={product.id}>
                     {product.name}
@@ -506,7 +518,7 @@ export default function History() {
               </select>
             </div>
 
-            <div className="min-w-[150px] flex-1">
+            <div className="min-w-[160px] flex-1">
               <label htmlFor="history-variant" className={labelClass}>
                 Variant
               </label>
@@ -516,7 +528,7 @@ export default function History() {
                 onChange={(event) => setVId(event.target.value)}
                 className={inputClass}
               >
-                <option value="">All Variants</option>
+                <option value="">All variants</option>
                 {variantOptions.map((variant) => (
                   <option key={variant.id} value={variant.id}>
                     {pId
@@ -527,7 +539,7 @@ export default function History() {
               </select>
             </div>
 
-            <div className="min-w-[120px]">
+            <div className="min-w-[128px]">
               <label htmlFor="history-type" className={labelClass}>
                 Type
               </label>
@@ -537,11 +549,11 @@ export default function History() {
                 onChange={(event) => setFilterType(event.target.value)}
                 className={inputClass}
               >
-                <option value="">All Types</option>
+                <option value="">All types</option>
                 <option value="ADJUSTMENT">Adjustment</option>
                 <option value="RETURN">Return</option>
                 <option value="SALE">Sale</option>
-                <option value="STOCK_IN">Stock In</option>
+                <option value="STOCK_IN">Stock in</option>
               </select>
             </div>
 
@@ -554,7 +566,7 @@ export default function History() {
                 type="date"
                 value={range.from}
                 onChange={(event) => setBound("from", event.target.value)}
-                className={inputClass}
+                className={cn(inputClass, "font-mono text-xs")}
               />
             </div>
 
@@ -567,7 +579,7 @@ export default function History() {
                 type="date"
                 value={range.to}
                 onChange={(event) => setBound("to", event.target.value)}
-                className={inputClass}
+                className={cn(inputClass, "font-mono text-xs")}
               />
             </div>
 
@@ -580,64 +592,70 @@ export default function History() {
                 type="month"
                 value={range.from.slice(0, 7) || toMonthInput(new Date())}
                 onChange={(event) => applyMonth(event.target.value)}
-                className={inputClass}
+                className={cn(inputClass, "font-mono text-xs")}
               />
             </div>
           </div>
         </div>
       </Card>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <p className="m-0 text-[12px] text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="m-0 text-xs text-muted">
           {loading ? (
-            "Loading events…"
+            "Loading events"
           ) : (
             <>
-              Showing <b className="text-text">{shownCount}</b> of{" "}
-              <b className="text-text">{windowData.total}</b>{" "}
+              Showing{" "}
+              <span className="font-mono font-medium text-text tabular-nums">
+                {shownCount.toLocaleString()}
+              </span>{" "}
+              of{" "}
+              <span className="font-mono font-medium text-text tabular-nums">
+                {windowData.total.toLocaleString()}
+              </span>{" "}
               {windowData.total === 1 ? "event" : "events"}
               {windowData.truncated && (
                 <span className="text-warning">
                   {" "}
-                  · window capped at the newest {EVENT_WINDOW_LIMIT}; narrow the range for the rest
+                  · window capped at the newest {EVENT_WINDOW_LIMIT.toLocaleString()} — narrow the
+                  range for the rest
                 </span>
               )}
             </>
           )}
         </p>
-        <Button variant="outline" size="sm" onClick={exportCsv} disabled={events.length === 0}>
-          <Download size={14} className="mr-2" /> Export CSV
+        <Button type="button" variant="outline" size="sm" onClick={exportCsv} disabled={events.length === 0}>
+          <Download size={15} strokeWidth={1.5} />
+          Export CSV
         </Button>
       </div>
 
       {loading && events.length === 0 ? (
         <Card>
           <div className="space-y-3">
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-full" />
+            <Skeleton className="h-8 w-full rounded-md" />
+            <Skeleton className="h-8 w-full rounded-md" />
+            <Skeleton className="h-8 w-full rounded-md" />
+            <Skeleton className="h-8 w-full rounded-md" />
+            <Skeleton className="h-8 w-full rounded-md" />
           </div>
         </Card>
       ) : events.length === 0 ? (
-        <Card>
-          <div className="py-6 text-center text-[13px] text-muted">
-            No events match your criteria.
-          </div>
-        </Card>
+        <SurfaceCard className="p-10 text-center">
+          <p className="text-[13px] text-muted m-0">No events match your criteria</p>
+        </SurfaceCard>
       ) : (
-        <Card className="overflow-x-auto">
+        <SurfaceCard className="overflow-x-auto">
           <Table>
             <TableHeader>
-              <TableRow>
+              <TableRow className="bg-bg/50 hover:bg-bg/50">
                 <TableHead className="w-8" />
-                <TableHead className="font-semibold text-xs text-muted">Date</TableHead>
-                <TableHead className="font-semibold text-xs text-muted">Type</TableHead>
-                <TableHead className="font-semibold text-xs text-muted">Qty</TableHead>
-                <TableHead className="font-semibold text-xs text-muted">Product / Variant</TableHead>
-                <TableHead className="font-semibold text-xs text-muted">Reference / Note</TableHead>
-                <TableHead className="font-semibold text-xs text-muted">Sync</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Date</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Type</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Qty</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Product / Variant</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Reference / Note</TableHead>
+                <TableHead className="font-medium text-xs text-muted">Sync</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -652,72 +670,78 @@ export default function History() {
                     <TableRow
                       onClick={() => setExpandedId(expanded ? null : event.id)}
                       aria-expanded={expanded}
-                      className="cursor-pointer"
+                      className="cursor-pointer transition-colors duration-150 hover:bg-text/[0.02]"
                     >
                       <TableCell className="w-8 pr-0 text-muted">
-                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        {expanded ? (
+                          <ChevronDown size={15} strokeWidth={1.5} />
+                        ) : (
+                          <ChevronRight size={15} strokeWidth={1.5} />
+                        )}
                       </TableCell>
                       <TableCell>
-                        <div className="text-xs text-text">
-                          <div>{new Date(event.created_at).toLocaleDateString()}</div>
-                          <div className="mt-0.5 text-[10px] text-muted">
+                        <div className="font-mono text-xs text-text tabular-nums">
+                          <div>{toDateInput(event.created_at)}</div>
+                          <div className="mt-0.5 text-[11px] text-muted">
                             {new Date(event.created_at).toLocaleTimeString([], {
                               hour: "2-digit",
                               minute: "2-digit",
+                              hour12: false,
                             })}
                           </div>
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span
-                          className={cn(
-                            "inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide",
-                            typeStyles[event.type] ?? "bg-bg text-text"
-                          )}
-                        >
-                          {event.type}
+                        <span className="inline-flex items-center gap-2 text-[13px] font-medium text-text">
+                          <span
+                            className={cn(
+                              "h-2 w-2 rounded-full shrink-0",
+                              typeDots[event.type] ?? "bg-muted"
+                            )}
+                          />
+                          {typeLabels[event.type] ?? event.type}
                         </span>
                       </TableCell>
                       <TableCell>
                         <span
                           className={cn(
-                            "text-xs font-bold",
+                            "font-mono text-[13px] font-medium tabular-nums",
                             inbound ? "text-success" : "text-error"
                           )}
                         >
                           {inbound ? "+" : "-"}
-                          {event.quantity}
+                          {event.quantity.toLocaleString()}
                         </span>
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-text">
-                            {product?.name ?? "Unknown Product"}
+                          <span className="text-[13px] font-medium text-text">
+                            {product?.name ?? "Unknown product"}
                           </span>
-                          <span className="mt-0.5 text-[10px] text-muted">
-                            Size: {variant?.size ?? "N/A"} · Color: {variant?.color ?? "N/A"}
-                            {variant?.sku ? ` · SKU: ${variant.sku}` : ""}
+                          <span className="mt-0.5 text-xs text-muted">
+                            {variant?.size ?? "N/A"} / {variant?.color ?? "N/A"}
+                            {variant?.sku && (
+                              <>
+                                {" · "}
+                                <span className="font-mono text-[11px]">{variant.sku}</span>
+                              </>
+                            )}
                           </span>
                         </div>
                       </TableCell>
                       <TableCell>
                         <div className="text-xs">
-                          <div className="font-medium text-text">{event.reference || "—"}</div>
+                          <div className="font-mono text-text">{event.reference || "—"}</div>
                           {event.note && (
-                            <div className="mt-0.5 text-[10px] italic text-muted">{event.note}</div>
+                            <div className="mt-0.5 text-xs text-muted">{event.note}</div>
                           )}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                            event.synced ? "bg-success/8 text-success" : "bg-warning/8 text-warning"
-                          )}
-                        >
+                        <span className="inline-flex items-center gap-1.5 text-xs text-muted">
                           <span
                             className={cn(
-                              "h-1.5 w-1.5 rounded-full",
+                              "h-1.5 w-1.5 rounded-full shrink-0",
                               event.synced ? "bg-success" : "bg-warning"
                             )}
                           />
@@ -727,44 +751,38 @@ export default function History() {
                     </TableRow>
 
                     {expanded && (
-                      <TableRow className="bg-black/[0.02] hover:bg-black/[0.02]">
-                        <TableCell colSpan={7}>
-                          <div className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Recorded
+                      <TableRow className="bg-bg/60 hover:bg-bg/60">
+                        <TableCell colSpan={7} className="py-4">
+                          <div className="grid gap-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Recorded</span>
+                              <span className="font-mono text-text tabular-nums">
+                                {new Date(event.created_at).toLocaleString()}
                               </span>
-                              {new Date(event.created_at).toLocaleString()}
                             </div>
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Event ID
-                              </span>
-                              <span className="break-all font-mono">{event.id}</span>
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Event ID</span>
+                              <span className="break-all font-mono text-text">{event.id}</span>
                             </div>
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Reference
-                              </span>
-                              {event.reference || "—"}
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Reference</span>
+                              <span className="font-mono text-text">{event.reference || "—"}</span>
                             </div>
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Note
-                              </span>
-                              {event.note || "—"}
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Note</span>
+                              <span className="text-text">{event.note || "—"}</span>
                             </div>
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Recorded by
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Recorded by</span>
+                              <span className="break-all font-mono text-text">
+                                {event.user_id ?? "—"}
                               </span>
-                              <span className="break-all font-mono">{event.user_id ?? "—"}</span>
                             </div>
-                            <div>
-                              <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted">
-                                Cloud
+                            <div className="space-y-0.5">
+                              <span className="block text-muted">Cloud status</span>
+                              <span className="text-text">
+                                {event.synced ? "Stored in Supabase" : "Waiting to upload"}
                               </span>
-                              {event.synced ? "Stored in Supabase" : "Waiting to be uploaded"}
                             </div>
                           </div>
                         </TableCell>
@@ -775,19 +793,22 @@ export default function History() {
               })}
             </TableBody>
           </Table>
-        </Card>
+        </SurfaceCard>
       )}
 
       {remaining > 0 && (
-        <div className="flex flex-col items-center gap-1 pt-1">
+        <div className="flex flex-col items-center gap-1.5 pt-2">
           <Button
+            type="button"
             variant="outline"
             size="sm"
             onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
           >
-            Load more ({remaining} remaining)
+            Load more ({remaining.toLocaleString()} remaining)
           </Button>
-          <span className="text-[10px] text-muted">Newest first · {PAGE_SIZE} per page</span>
+          <span className="font-mono text-xs text-muted tabular-nums">
+            Newest first · {PAGE_SIZE} per page
+          </span>
         </div>
       )}
     </div>

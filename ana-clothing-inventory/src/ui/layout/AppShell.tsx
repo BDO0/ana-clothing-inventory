@@ -13,13 +13,15 @@ interface AppShellProps {
 const pageTitles: Record<string, string> = {
   "/": "Dashboard",
   "/products": "Products",
-  "/stock-in": "Stock In",
+  "/stock-in": "Stock in",
   "/sales": "Sales",
-  "/ledger": "Monthly Ledger",
+  "/returns": "Returns",
+  "/adjustments": "Adjustments",
+  "/ledger": "Monthly ledger",
   "/analytics": "Analytics",
   "/reports": "Reports",
   "/history": "History",
-  "/system-test": "System Test",
+  "/system-test": "System test",
 }
 
 export default function AppShell({ children }: AppShellProps) {
@@ -45,8 +47,8 @@ export default function AppShell({ children }: AppShellProps) {
 
       <div className="flex-1 flex flex-col min-w-0 max-w-[100vw]">
         <Topbar title={title} onMenuClick={() => setSidebarOpen(true)} />
-        <main className="flex-1 overflow-y-auto overflow-x-hidden p-6 animate-[fadeIn_0.3s_ease]">
-          <div className="max-w-[1200px] mx-auto w-full">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-6 md:p-8 animate-[fadeIn_0.25s_cubic-bezier(0.22,1,0.36,1)]">
+          <div className="max-w-[1440px] mx-auto w-full">
             {children}
           </div>
         </main>

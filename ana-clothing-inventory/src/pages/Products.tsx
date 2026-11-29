@@ -1,4 +1,4 @@
-// Products — premium product card grid, responsive, maroon/dirty-white
+// Products — garment catalog with expandable color/size stock matrices
 import { useCallback, useEffect, useState } from "react"
 import { Plus, ChevronDown, ChevronRight, Edit2 } from "lucide-react"
 import { getAllProducts, getVariantsByProduct } from "../engine/queries"
@@ -7,11 +7,12 @@ import { createProduct, createVariant, editProduct, editVariant } from "../engin
 import { db } from "../db/database"
 import { onSyncPulled } from "../sync/sync-events"
 import type { Product, Variant } from "../db/models"
-import Card from "../ui/components/Card"
+import { Card as SurfaceCard } from "@/components/ui/card"
 import Modal from "../ui/components/Modal"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 
 function useIsDesktop() {
   const [isDesktop, setIsDesktop] = useState(() => {
@@ -44,15 +45,39 @@ function useIsDesktop() {
 
 type ProductVariantData = { variants: Variant[]; stocks: Record<string, number>; total: number }
 
+const SIZE_ORDER: Record<string, number> = {
+  XXS: 1,
+  XS: 2,
+  S: 3,
+  M: 4,
+  L: 5,
+  XL: 6,
+  XXL: 7,
+  "2XL": 8,
+  "3XL": 9,
+  "4XL": 10,
+}
+
+function compareSizes(a: string, b: string): number {
+  const aUpper = a.toUpperCase()
+  const bUpper = b.toUpperCase()
+  if (SIZE_ORDER[aUpper] && SIZE_ORDER[bUpper]) return SIZE_ORDER[aUpper] - SIZE_ORDER[bUpper]
+  if (SIZE_ORDER[aUpper]) return -1
+  if (SIZE_ORDER[bUpper]) return 1
+  const numA = parseFloat(a)
+  const numB = parseFloat(b)
+  if (!isNaN(numA) && !isNaN(numB)) return numA - numB
+  return a.localeCompare(b)
+}
+
 /** Pure read path — product list, alphabetised. */
 async function fetchProducts(): Promise<Product[]> {
   const all = await getAllProducts()
-  return [...all].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  return [...all].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
 }
 
 /** Pure read path — variant list and stock totals per product. */
 async function fetchVariantData(products: Product[]): Promise<Record<string, ProductVariantData>> {
-  // Prefetch variant list and stock for all products to show count summaries immediately
   const vData: Record<string, ProductVariantData> = {}
   await Promise.all(
     products.map(async (p) => {
@@ -79,14 +104,22 @@ export default function Products() {
   const [showProductModal, setShowProductModal] = useState(false)
   const [newProductName, setNewProductName] = useState("")
   const [productNameError, setProductNameError] = useState("")
-  const [variantForm, setVariantForm] = useState<{ productId: string; size: string; color: string; sku: string } | null>(null)
+  const [variantForm, setVariantForm] = useState<{
+    productId: string
+    size: string
+    color: string
+    sku: string
+  } | null>(null)
   const [variantErrors, setVariantErrors] = useState<{ sku?: string }>({})
   const [editProductForm, setEditProductForm] = useState<{ id: string; name: string } | null>(null)
-  const [editVariantForm, setEditVariantForm] = useState<{ id: string; productId: string; size: string; color: string; sku: string } | null>(null)
+  const [editVariantForm, setEditVariantForm] = useState<{
+    id: string
+    productId: string
+    size: string
+    color: string
+    sku: string
+  } | null>(null)
 
-  // Committing is split from fetching so the mount effect never sets state
-  // synchronously (data arrives in `.then` continuations). The product list
-  // commits first so the grid paints before the variant/stock prefetch.
   const applyProducts = useCallback((rows: Product[]) => {
     setProducts(rows)
     setLoading(false)
@@ -107,7 +140,6 @@ export default function Products() {
         if (!cancelled) setVData(data)
       })
     })
-    // Re-load whenever the sync engine pulls remote changes
     const unsubscribe = onSyncPulled(loadProducts)
     return () => {
       cancelled = true
@@ -126,14 +158,21 @@ export default function Products() {
       const variants = await getVariantsByProduct(id)
       const stocks: Record<string, number> = {}
       let total = 0
-      for (const v of variants) { const s = await getStock(v.id); stocks[v.id] = s; total += s }
+      for (const v of variants) {
+        const s = await getStock(v.id)
+        stocks[v.id] = s
+        total += s
+      }
       setVData((p) => ({ ...p, [id]: { variants, stocks, total } }))
     }
   }
 
   async function handleCreateProduct(e: React.FormEvent) {
     e.preventDefault()
-    if (!newProductName.trim()) { setProductNameError("Product name is required"); return }
+    if (!newProductName.trim()) {
+      setProductNameError("Product name is required")
+      return
+    }
     setProductNameError("")
     await createProduct({ name: newProductName.trim() })
     setNewProductName("")
@@ -145,12 +184,14 @@ export default function Products() {
     e.preventDefault()
     if (!variantForm) return
     const { productId, size, color, sku } = variantForm
-    if (!sku.trim()) { setVariantErrors({ sku: "SKU is required" }); return }
-    
-    // Check for duplicate SKU globally
+    if (!sku.trim()) {
+      setVariantErrors({ sku: "SKU is required" })
+      return
+    }
+
     const existing = await db.variants.where("sku").equals(sku.trim()).first()
     if (existing) {
-      setVariantErrors({ sku: "This SKU is already in use. SKUs must be globally unique." })
+      setVariantErrors({ sku: "SKU already in use — each variant needs a unique SKU" })
       return
     }
 
@@ -160,7 +201,11 @@ export default function Products() {
     const variants = await getVariantsByProduct(productId)
     const stocks: Record<string, number> = {}
     let total = 0
-    for (const v of variants) { const s = await getStock(v.id); stocks[v.id] = s; total += s }
+    for (const v of variants) {
+      const s = await getStock(v.id)
+      stocks[v.id] = s
+      total += s
+    }
     setVData((p) => ({ ...p, [productId]: { variants, stocks, total } }))
   }
 
@@ -176,25 +221,35 @@ export default function Products() {
     const variants = await getVariantsByProduct(productId)
     const stocks: Record<string, number> = {}
     let total = 0
-    for (const v of variants) { const s = await getStock(v.id); stocks[v.id] = s; total += s }
+    for (const v of variants) {
+      const s = await getStock(v.id)
+      stocks[v.id] = s
+      total += s
+    }
     setVData((p) => ({ ...p, [productId]: { variants, stocks, total } }))
   }
 
   async function handleEditVariant(e: React.FormEvent) {
     e.preventDefault()
     if (!editVariantForm) return
-    if (!editVariantForm.sku.trim()) { setVariantErrors({ sku: "SKU is required" }); return }
+    if (!editVariantForm.sku.trim()) {
+      setVariantErrors({ sku: "SKU is required" })
+      return
+    }
 
-    // Check for duplicate SKU globally (ignoring the current variant)
     const existing = await db.variants.where("sku").equals(editVariantForm.sku.trim()).first()
     if (existing && existing.id !== editVariantForm.id) {
-      setVariantErrors({ sku: "This SKU is already in use by another variant." })
+      setVariantErrors({ sku: "SKU already in use by another variant" })
       return
     }
 
     setVariantErrors({})
-    await editVariant(editVariantForm.id, { size: editVariantForm.size, color: editVariantForm.color, sku: editVariantForm.sku.trim() })
-    
+    await editVariant(editVariantForm.id, {
+      size: editVariantForm.size,
+      color: editVariantForm.color,
+      sku: editVariantForm.sku.trim(),
+    })
+
     const productId = editVariantForm.productId
     setEditVariantForm(null)
     await reloadVariants(productId)
@@ -202,227 +257,475 @@ export default function Products() {
 
   if (loading) {
     return (
-      <div>
-        <div className="flex justify-between mb-6">
-          <div><Skeleton className="h-6 w-[120px] mb-1" /><Skeleton className="h-3 w-20" /></div>
-          <Skeleton className="h-8 w-[100px] rounded-md" />
+      <div className="space-y-8">
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-2">
+            <Skeleton className="h-8 w-36 rounded-lg" />
+            <Skeleton className="h-4 w-48 rounded-md" />
+          </div>
+          <Skeleton className="h-9 w-32 rounded-md" />
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-          {[1,2,3,4].map(i => <Skeleton key={i} className="h-20 rounded-xxl" />)}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-16 rounded-xl" />
+          ))}
         </div>
       </div>
     )
   }
+
+  const loadedEntries = Object.values(vData)
+  const hasVariantSummary = products.length > 0 && loadedEntries.length === products.length
+  const totalVariants = loadedEntries.reduce((sum, entry) => sum + entry.variants.length, 0)
+  const totalUnits = loadedEntries.reduce((sum, entry) => sum + entry.total, 0)
 
   function renderProductCard(p: Product) {
     const d = vData[p.id]
     const isExpanded = expanded.has(p.id)
     const visibleVariants = d ? d.variants : []
+    const isLowStock = d ? d.total <= 5 : false
+
     return (
-      <Card key={p.id} className="!p-0 overflow-hidden">
-        <div onClick={() => toggleExpand(p.id)} className="p-3.5 cursor-pointer flex items-center justify-between select-none hover:bg-black/[0.02] transition-colors">
-          <div className="flex items-center gap-1.5">
-            {isExpanded ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
-            <span className="text-sm font-semibold text-text">{p.name}</span>
-          </div>
-          <div className="flex gap-2 items-center">
-            <span className="text-[10px] font-semibold bg-[#6B6661]/[0.08] px-2 py-0.5 rounded-full text-muted">
-              {d ? `${visibleVariants.length} var` : "..."}
-            </span>
-            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-              d ? (d.total <= 5 ? "bg-error/10 text-error" : "bg-success/10 text-success") : "bg-muted/10 text-muted"
-            }`}>
-              {d ? `${d.total} units` : "..."}
-            </span>
-            <div className="flex items-center ml-1 border-l border-border pl-2">
-              <Button variant="ghost" size="sm" className="h-6 w-6 p-0 hover:text-accent" onClick={(e) => { e.stopPropagation(); setEditProductForm({ id: p.id, name: p.name }) }}>
-                <Edit2 size={13} />
-              </Button>
+      <SurfaceCard key={p.id} className="overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => toggleExpand(p.id)}
+            aria-expanded={isExpanded}
+            className="flex flex-1 items-center justify-between gap-4 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-muted shrink-0">
+                {isExpanded ? (
+                  <ChevronDown size={16} strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight size={16} strokeWidth={1.5} />
+                )}
+              </span>
+              <span className="text-sm font-medium text-text truncate">{p.name}</span>
             </div>
+
+            <div className="flex items-center gap-4 shrink-0 font-mono text-xs tabular-nums">
+              <span className="text-muted">
+                {d
+                  ? `${visibleVariants.length} ${visibleVariants.length === 1 ? "var" : "vars"}`
+                  : "—"}
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 min-w-[72px] justify-end font-medium",
+                  !d ? "text-muted" : isLowStock ? "text-error" : "text-text"
+                )}
+              >
+                {d && isLowStock && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-error shrink-0" aria-hidden="true" />
+                )}
+                {d ? `${d.total.toLocaleString()} ${d.total === 1 ? "unit" : "units"}` : "—"}
+              </span>
+            </div>
+          </button>
+
+          <div className="pl-2 border-l border-border shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label={`Edit ${p.name}`}
+              title="Edit product"
+              className="h-8 w-8 p-0 text-muted hover:text-text"
+              onClick={() => setEditProductForm({ id: p.id, name: p.name })}
+            >
+              <Edit2 size={15} strokeWidth={1.5} />
+            </Button>
           </div>
         </div>
-        {isExpanded && d && (() => {
-          const sizes = Array.from(new Set(visibleVariants.map(v => (v.size || "N/A").trim()))).sort((a, b) => {
-            const sizeOrder: Record<string, number> = { "XXS": 1, "XS": 2, "S": 3, "M": 4, "L": 5, "XL": 6, "XXL": 7, "2XL": 8, "3XL": 9, "4XL": 10 };
-            const aUpper = a.toUpperCase();
-            const bUpper = b.toUpperCase();
-            if (sizeOrder[aUpper] && sizeOrder[bUpper]) return sizeOrder[aUpper] - sizeOrder[bUpper];
-            if (sizeOrder[aUpper]) return -1;
-            if (sizeOrder[bUpper]) return 1;
-            const numA = parseFloat(a);
-            const numB = parseFloat(b);
-            if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-            return a.localeCompare(b);
-          });
-          const colors = Array.from(new Set(visibleVariants.map(v => (v.color || "N/A").trim()))).sort((a, b) => a.localeCompare(b));
 
-          return (
-            <div className="border-t border-border p-3 bg-black/[0.01]">
-              {visibleVariants.length === 0 ? (
-                <p className="text-[13px] text-muted m-0 mb-2">No variants yet.</p>
-              ) : (
-                <div className="overflow-x-auto mb-2 border border-border rounded-sm bg-surface shadow-sm">
-                  <table className="w-full text-left border-collapse min-w-max">
-                    <thead>
-                      <tr>
-                        <th className="p-2 border-b border-r border-border text-xs font-medium text-muted bg-black/[0.02] sticky left-0 z-10 min-w-[100px]">Color \ Size</th>
-                        {sizes.map(size => (
-                          <th key={size} className="p-2 border-b border-border text-xs font-medium text-center bg-black/[0.02] min-w-[70px]">{size}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {colors.map((color, idx) => (
-                        <tr key={color} className={`hover:bg-black/[0.01] ${idx !== colors.length - 1 ? "border-b border-border" : ""}`}>
-                          <td className="p-2 text-[13px] font-medium border-r border-border sticky left-0 bg-surface z-10">{color}</td>
-                          {sizes.map(size => {
-                            const variantsInCell = visibleVariants.filter(v => (v.color || "N/A").trim() === color && (v.size || "N/A").trim() === size);
-                            if (variantsInCell.length === 0) return <td key={size} className="p-2 text-center text-muted text-xs align-middle bg-black/[0.01]">-</td>;
-                            
-                            return (
-                              <td key={size} className="p-1.5 align-top border-l border-border/50">
-                                <div className="flex flex-col gap-1.5">
-                                  {variantsInCell.map(variant => {
-                                    const stock = d.stocks[variant.id] ?? 0;
-                                    return (
-                                      <div key={variant.id} className="relative group p-1.5 rounded-sm bg-black/[0.03] hover:bg-black/[0.06] transition-colors overflow-hidden">
-                                        <div className="flex flex-col items-center justify-center">
-                                          <span className={`font-semibold text-[13px] ${stock <= 5 ? "text-error" : "text-success"}`}>{stock}</span>
-                                          <span className="text-[9px] text-muted truncate w-full max-w-[60px] text-center px-0.5" title={variant.sku}>{variant.sku || "no SKU"}</span>
-                                        </div>
-                                        <div className="absolute inset-0 bg-surface/95 flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity rounded">
-                                          <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted hover:text-accent" onClick={() => setEditVariantForm({ id: variant.id, productId: p.id, size: variant.size ?? "", color: variant.color ?? "", sku: variant.sku ?? "" })}>
-                                            <Edit2 size={13} />
-                                          </Button>
-                                        </div>
-                                      </div>
-                                    )
-                                  })}
-                                </div>
-                              </td>
-                            )
-                          })}
+        {isExpanded &&
+          d &&
+          (() => {
+            const sizes = Array.from(
+              new Set(visibleVariants.map((v) => (v.size || "N/A").trim()))
+            ).sort(compareSizes)
+            const colors = Array.from(
+              new Set(visibleVariants.map((v) => (v.color || "N/A").trim()))
+            ).sort((a, b) => a.localeCompare(b))
+
+            return (
+              <div className="border-t border-border bg-bg/45 p-4 space-y-3">
+                {visibleVariants.length === 0 ? (
+                  <p className="text-[13px] text-muted m-0">No variants yet</p>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+                    <table className="w-full text-left border-collapse min-w-max">
+                      <thead>
+                        <tr className="bg-bg/60">
+                          <th className="px-3 py-2 border-b border-r border-border text-xs font-medium text-muted sticky left-0 z-10 bg-bg min-w-[104px]">
+                            Color / Size
+                          </th>
+                          {sizes.map((size) => (
+                            <th
+                              key={size}
+                              className="px-3 py-2 border-b border-border text-xs font-medium text-muted text-center min-w-[80px]"
+                            >
+                              {size}
+                            </th>
+                          ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {colors.map((color, idx) => (
+                          <tr
+                            key={color}
+                            className={cn(
+                              idx !== colors.length - 1 && "border-b border-border"
+                            )}
+                          >
+                            <td className="px-3 py-2.5 text-[13px] font-medium text-text border-r border-border sticky left-0 bg-surface z-10">
+                              {color}
+                            </td>
+                            {sizes.map((size) => {
+                              const variantsInCell = visibleVariants.filter(
+                                (v) =>
+                                  (v.color || "N/A").trim() === color &&
+                                  (v.size || "N/A").trim() === size
+                              )
+                              if (variantsInCell.length === 0) {
+                                return (
+                                  <td
+                                    key={size}
+                                    className="px-2 py-2.5 text-center text-muted/50 text-xs align-middle border-l border-border/50"
+                                  >
+                                    —
+                                  </td>
+                                )
+                              }
+
+                              return (
+                                <td
+                                  key={size}
+                                  className="p-1.5 align-top border-l border-border/50"
+                                >
+                                  <div className="flex flex-col gap-1.5">
+                                    {variantsInCell.map((variant) => {
+                                      const stock = d.stocks[variant.id] ?? 0
+                                      const low = stock <= 5
+                                      return (
+                                        <button
+                                          key={variant.id}
+                                          type="button"
+                                          title={`Edit ${variant.sku || "variant"}`}
+                                          onClick={() => {
+                                            setVariantErrors({})
+                                            setEditVariantForm({
+                                              id: variant.id,
+                                              productId: p.id,
+                                              size: variant.size ?? "",
+                                              color: variant.color ?? "",
+                                              sku: variant.sku ?? "",
+                                            })
+                                          }}
+                                          className="group relative flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                        >
+                                          <span
+                                            className={cn(
+                                              "font-mono text-[13px] font-medium leading-4 tabular-nums",
+                                              low ? "text-error" : "text-text"
+                                            )}
+                                          >
+                                            {stock.toLocaleString()}
+                                          </span>
+                                          <span
+                                            className="font-mono text-[11px] leading-4 text-muted truncate max-w-[72px]"
+                                            title={variant.sku}
+                                          >
+                                            {variant.sku || "No SKU"}
+                                          </span>
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                </td>
+                              )
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setVariantErrors({})
+                      setVariantForm({ productId: p.id, size: "", color: "", sku: "" })
+                    }}
+                  >
+                    <Plus size={14} strokeWidth={1.5} />
+                    Add variant
+                  </Button>
                 </div>
-              )}
-              <Button variant="outline" size="sm" onClick={() => setVariantForm({ productId: p.id, size: "", color: "", sku: "" })} className="mt-1 border-dashed border-accent text-accent hover:bg-accent/5">
-                <Plus size={12} /> Add Variant
-              </Button>
-            </div>
-          )
-        })()}
-      </Card>
+              </div>
+            )
+          })()}
+      </SurfaceCard>
     )
   }
 
   return (
-    <div>
-      <div className="flex justify-between items-start mb-6">
-        <div>
-          <h2 className="text-xl font-semibold text-text tracking-tight m-0">Products</h2>
-          <p className="mt-1 text-[13px] text-muted m-0">
-            {products.length} product{products.length !== 1 ? "s" : ""}
+    <div className="space-y-8">
+      <header className="flex items-start justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
+            Products
+          </h1>
+          <p className="flex flex-wrap items-center gap-2 text-[13px] text-muted m-0">
+            <span>
+              {products.length} {products.length === 1 ? "product" : "products"}
+            </span>
+            {hasVariantSummary && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-xs tabular-nums">
+                  {totalVariants.toLocaleString()}{" "}
+                  {totalVariants === 1 ? "variant" : "variants"}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-xs tabular-nums">
+                  {totalUnits.toLocaleString()} {totalUnits === 1 ? "unit" : "units"} on hand
+                </span>
+              </>
+            )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button onClick={() => { setShowProductModal(true); setProductNameError("") }}>
-            <Plus size={14} />
-            <span className="hidden md:inline">Add Product</span>
-          </Button>
-        </div>
-      </div>
+
+        <Button
+          type="button"
+          onClick={() => {
+            setShowProductModal(true)
+            setProductNameError("")
+          }}
+        >
+          <Plus size={16} strokeWidth={1.5} />
+          <span className="hidden md:inline">Add product</span>
+        </Button>
+      </header>
 
       {products.length === 0 && (
-        <Card><div className="text-center py-5 text-muted text-[13px]">
-          No products yet. Add your first product.
-        </div></Card>
+        <SurfaceCard className="p-10 text-center">
+          <p className="text-[13px] text-muted m-0">
+            No products yet — add your first product to start tracking stock
+          </p>
+        </SurfaceCard>
       )}
 
-      {products.length > 0 && (
-        isDesktop ? (
-          <div className="grid grid-cols-2 gap-3 items-start">
-            <div className="flex flex-col gap-3">
+      {products.length > 0 &&
+        (isDesktop ? (
+          <div className="grid grid-cols-2 gap-4 items-start">
+            <div className="flex flex-col gap-4">
               {products.filter((_, i) => i % 2 === 0).map(renderProductCard)}
             </div>
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-4">
               {products.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-4">
             {products.map(renderProductCard)}
           </div>
-        )
-      )}
+        ))}
 
-      <Modal open={showProductModal} onClose={() => setShowProductModal(false)} title="Add Product">
-        <form onSubmit={handleCreateProduct}>
-          <Input
-            placeholder="Product name"
-            value={newProductName}
-            onChange={(e) => { setNewProductName(e.target.value); if (productNameError) setProductNameError("") }}
-            autoFocus
-            maxLength={100}
-            className={productNameError ? "border-error" : ""}
-          />
-          {productNameError && <div className="text-xs text-error mt-1">{productNameError}</div>}
-          <div className="flex gap-2 justify-end mt-4">
-            <Button type="button" variant="outline" onClick={() => setShowProductModal(false)}>Cancel</Button>
+      <Modal
+        open={showProductModal}
+        onClose={() => setShowProductModal(false)}
+        title="Add product"
+      >
+        <form onSubmit={handleCreateProduct} className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="new-product-name" className="text-[13px] font-medium text-text">
+              Name
+            </label>
+            <Input
+              id="new-product-name"
+              placeholder="Product name"
+              value={newProductName}
+              onChange={(e) => {
+                setNewProductName(e.target.value)
+                if (productNameError) setProductNameError("")
+              }}
+              autoFocus
+              maxLength={100}
+              className={productNameError ? "border-error" : ""}
+            />
+            {productNameError && (
+              <p className="text-xs text-error m-0">{productNameError}</p>
+            )}
+          </div>
+          <div className="flex gap-2 justify-end pt-1">
+            <Button type="button" variant="outline" onClick={() => setShowProductModal(false)}>
+              Cancel
+            </Button>
             <Button type="submit">Create</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={!!variantForm} onClose={() => setVariantForm(null)} title="Add Variant">
+      <Modal
+        open={!!variantForm}
+        onClose={() => setVariantForm(null)}
+        title="Add variant"
+      >
         {variantForm && (
-          <form onSubmit={handleCreateVariant}>
-            <div className="flex flex-col gap-2.5">
-              <Input placeholder="Size (e.g. M, 32, XL)" value={variantForm.size} onChange={(e) => setVariantForm({ ...variantForm, size: e.target.value })} maxLength={50} />
-              <Input placeholder="Color (e.g. Black, Navy)" value={variantForm.color} onChange={(e) => setVariantForm({ ...variantForm, color: e.target.value })} maxLength={50} />
-              <Input placeholder="SKU" value={variantForm.sku} onChange={(e) => { setVariantForm({ ...variantForm, sku: e.target.value }); if (variantErrors.sku) setVariantErrors({}) }} maxLength={50} className={variantErrors.sku ? "border-error" : ""} />
-              {variantErrors.sku && <div className="text-xs text-error -mt-1.5">{variantErrors.sku}</div>}
+          <form onSubmit={handleCreateVariant} className="space-y-4">
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label htmlFor="new-variant-size" className="text-[13px] font-medium text-text">
+                  Size
+                </label>
+                <Input
+                  id="new-variant-size"
+                  placeholder="Size (e.g. M, 32, XL)"
+                  value={variantForm.size}
+                  onChange={(e) => setVariantForm({ ...variantForm, size: e.target.value })}
+                  maxLength={50}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="new-variant-color" className="text-[13px] font-medium text-text">
+                  Color
+                </label>
+                <Input
+                  id="new-variant-color"
+                  placeholder="Color (e.g. Black, Navy)"
+                  value={variantForm.color}
+                  onChange={(e) => setVariantForm({ ...variantForm, color: e.target.value })}
+                  maxLength={50}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="new-variant-sku" className="text-[13px] font-medium text-text">
+                  SKU
+                </label>
+                <Input
+                  id="new-variant-sku"
+                  placeholder="SKU"
+                  value={variantForm.sku}
+                  onChange={(e) => {
+                    setVariantForm({ ...variantForm, sku: e.target.value })
+                    if (variantErrors.sku) setVariantErrors({})
+                  }}
+                  maxLength={50}
+                  className={cn("font-mono", variantErrors.sku && "border-error")}
+                />
+                {variantErrors.sku && (
+                  <p className="text-xs text-error m-0">{variantErrors.sku}</p>
+                )}
+              </div>
             </div>
-            <div className="flex gap-2 justify-end mt-4">
-              <Button type="button" variant="outline" onClick={() => setVariantForm(null)}>Cancel</Button>
+            <div className="flex gap-2 justify-end pt-1">
+              <Button type="button" variant="outline" onClick={() => setVariantForm(null)}>
+                Cancel
+              </Button>
               <Button type="submit">Save</Button>
             </div>
           </form>
         )}
       </Modal>
 
-      <Modal open={!!editProductForm} onClose={() => setEditProductForm(null)} title="Edit Product">
+      <Modal
+        open={!!editProductForm}
+        onClose={() => setEditProductForm(null)}
+        title="Edit product"
+      >
         {editProductForm && (
-          <form onSubmit={handleEditProduct}>
-            <Input
-              placeholder="Product name"
-              value={editProductForm.name}
-              onChange={(e) => setEditProductForm({ ...editProductForm, name: e.target.value })}
-              autoFocus
-              maxLength={100}
-            />
-            <div className="flex gap-2 justify-end mt-4">
-              <Button type="button" variant="outline" onClick={() => setEditProductForm(null)}>Cancel</Button>
-              <Button type="submit">Save Changes</Button>
+          <form onSubmit={handleEditProduct} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="edit-product-name" className="text-[13px] font-medium text-text">
+                Name
+              </label>
+              <Input
+                id="edit-product-name"
+                placeholder="Product name"
+                value={editProductForm.name}
+                onChange={(e) => setEditProductForm({ ...editProductForm, name: e.target.value })}
+                autoFocus
+                maxLength={100}
+              />
+            </div>
+            <div className="flex gap-2 justify-end pt-1">
+              <Button type="button" variant="outline" onClick={() => setEditProductForm(null)}>
+                Cancel
+              </Button>
+              <Button type="submit">Save changes</Button>
             </div>
           </form>
         )}
       </Modal>
 
-      <Modal open={!!editVariantForm} onClose={() => setEditVariantForm(null)} title="Edit Variant">
+      <Modal
+        open={!!editVariantForm}
+        onClose={() => setEditVariantForm(null)}
+        title="Edit variant"
+      >
         {editVariantForm && (
-          <form onSubmit={handleEditVariant}>
-            <div className="flex flex-col gap-2.5">
-              <Input placeholder="Size (e.g. M, 32, XL)" value={editVariantForm.size} onChange={(e) => setEditVariantForm({ ...editVariantForm, size: e.target.value })} maxLength={50} />
-              <Input placeholder="Color (e.g. Black, Navy)" value={editVariantForm.color} onChange={(e) => setEditVariantForm({ ...editVariantForm, color: e.target.value })} maxLength={50} />
-              <Input placeholder="SKU" value={editVariantForm.sku} onChange={(e) => { setEditVariantForm({ ...editVariantForm, sku: e.target.value }); if (variantErrors.sku) setVariantErrors({}) }} maxLength={50} className={variantErrors.sku ? "border-error" : ""} />
-              {variantErrors.sku && <div className="text-xs text-error -mt-1.5">{variantErrors.sku}</div>}
+          <form onSubmit={handleEditVariant} className="space-y-4">
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label htmlFor="edit-variant-size" className="text-[13px] font-medium text-text">
+                  Size
+                </label>
+                <Input
+                  id="edit-variant-size"
+                  placeholder="Size (e.g. M, 32, XL)"
+                  value={editVariantForm.size}
+                  onChange={(e) =>
+                    setEditVariantForm({ ...editVariantForm, size: e.target.value })
+                  }
+                  maxLength={50}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="edit-variant-color" className="text-[13px] font-medium text-text">
+                  Color
+                </label>
+                <Input
+                  id="edit-variant-color"
+                  placeholder="Color (e.g. Black, Navy)"
+                  value={editVariantForm.color}
+                  onChange={(e) =>
+                    setEditVariantForm({ ...editVariantForm, color: e.target.value })
+                  }
+                  maxLength={50}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="edit-variant-sku" className="text-[13px] font-medium text-text">
+                  SKU
+                </label>
+                <Input
+                  id="edit-variant-sku"
+                  placeholder="SKU"
+                  value={editVariantForm.sku}
+                  onChange={(e) => {
+                    setEditVariantForm({ ...editVariantForm, sku: e.target.value })
+                    if (variantErrors.sku) setVariantErrors({})
+                  }}
+                  maxLength={50}
+                  className={cn("font-mono", variantErrors.sku && "border-error")}
+                />
+                {variantErrors.sku && (
+                  <p className="text-xs text-error m-0">{variantErrors.sku}</p>
+                )}
+              </div>
             </div>
-            <div className="flex gap-2 justify-end mt-4">
-              <Button type="button" variant="outline" onClick={() => setEditVariantForm(null)}>Cancel</Button>
-              <Button type="submit">Save Changes</Button>
+            <div className="flex gap-2 justify-end pt-1">
+              <Button type="button" variant="outline" onClick={() => setEditVariantForm(null)}>
+                Cancel
+              </Button>
+              <Button type="submit">Save changes</Button>
             </div>
           </form>
         )}

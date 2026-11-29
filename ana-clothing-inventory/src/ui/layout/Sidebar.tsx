@@ -1,18 +1,19 @@
-// Sidebar — premium maroon sidebar with grouped navigation, flush active indicator, actual logo
+// Sidebar — grouped navigation on ANA's maroon surface with Phosphor icon hierarchy
 import { NavLink } from "react-router-dom"
 import { cn } from "@/lib/utils"
 import {
-  LayoutDashboard,
-  Package,
-  PackagePlus,
-  ShoppingCart,
-  Undo2,
+  SquaresFour,
+  CoatHanger,
+  TrayArrowDown,
+  ShoppingBag,
+  ArrowUUpLeft,
   SlidersHorizontal,
-  BarChart3,
+  Notebook,
+  ChartLineUp,
   FileText,
-  History,
-  CalendarDays,
-} from "lucide-react"
+  ClockCounterClockwise,
+  type Icon as PhosphorIcon,
+} from "@phosphor-icons/react"
 
 interface SidebarProps {
   open: boolean
@@ -21,7 +22,7 @@ interface SidebarProps {
 
 interface NavItem {
   to: string
-  icon: React.ComponentType<{ size?: number; className?: string }>
+  icon: PhosphorIcon
   label: string
 }
 
@@ -29,26 +30,26 @@ const sections: { label: string; links: NavItem[] }[] = [
   {
     label: "Core",
     links: [
-      { to: "/", icon: LayoutDashboard, label: "Dashboard" },
-      { to: "/products", icon: Package, label: "Products" },
+      { to: "/", icon: SquaresFour, label: "Dashboard" },
+      { to: "/products", icon: CoatHanger, label: "Products" },
     ],
   },
   {
     label: "Transactions",
     links: [
-      { to: "/stock-in", icon: PackagePlus, label: "Stock In" },
-      { to: "/sales", icon: ShoppingCart, label: "Sales" },
-      { to: "/returns", icon: Undo2, label: "Returns" },
+      { to: "/stock-in", icon: TrayArrowDown, label: "Stock in" },
+      { to: "/sales", icon: ShoppingBag, label: "Sales" },
+      { to: "/returns", icon: ArrowUUpLeft, label: "Returns" },
       { to: "/adjustments", icon: SlidersHorizontal, label: "Adjustments" },
     ],
   },
   {
     label: "Analysis",
     links: [
-      { to: "/ledger", icon: CalendarDays, label: "Ledger" },
-      { to: "/analytics", icon: BarChart3, label: "Analytics" },
+      { to: "/ledger", icon: Notebook, label: "Ledger" },
+      { to: "/analytics", icon: ChartLineUp, label: "Analytics" },
       { to: "/reports", icon: FileText, label: "Reports" },
-      { to: "/history", icon: History, label: "History" },
+      { to: "/history", icon: ClockCounterClockwise, label: "History" },
     ],
   },
 ]
@@ -56,20 +57,24 @@ const sections: { label: string; links: NavItem[] }[] = [
 export default function Sidebar({ open, onClose }: SidebarProps) {
   return (
     <>
-      {/* Desktop sidebar — always visible */}
-      <aside className={cn(
-        "w-56 flex-shrink-0 flex flex-col bg-sidebar-bg min-h-screen",
-        "hidden md:flex"
-      )}>
+      {/* Desktop sidebar */}
+      <aside
+        className={cn(
+          "w-60 shrink-0 flex flex-col bg-sidebar-bg min-h-screen",
+          "hidden md:flex"
+        )}
+      >
         <SidebarContent onClose={onClose} />
       </aside>
 
-      {/* Mobile sidebar — slides in */}
-      <aside className={cn(
-        "fixed inset-y-0 left-0 z-[100] w-56 flex-shrink-0 flex flex-col bg-sidebar-bg transition-transform duration-200",
-        "md:hidden",
-        open ? "translate-x-0" : "-translate-x-full"
-      )}>
+      {/* Mobile sidebar drawer */}
+      <aside
+        className={cn(
+          "fixed inset-y-0 left-0 z-[100] w-60 shrink-0 flex flex-col bg-sidebar-bg transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          "md:hidden",
+          open ? "translate-x-0" : "-translate-x-full"
+        )}
+      >
         <SidebarContent onClose={onClose} />
       </aside>
     </>
@@ -79,8 +84,8 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
 function SidebarContent({ onClose }: { onClose: () => void }) {
   return (
     <>
-      {/* Brand — uses actual logo */}
-      <div className="w-full flex justify-center pt-2 pb-2">
+      {/* Brand */}
+      <div className="w-full flex justify-center px-3 py-2">
         <img
           src="/sidebar-logo.png"
           alt="ANA Inventory"
@@ -88,19 +93,19 @@ function SidebarContent({ onClose }: { onClose: () => void }) {
         />
       </div>
 
-      {/* Divider */}
-      <div className="mx-5 mb-4 h-px bg-white/[0.08]" />
+      {/* Hairline divider */}
+      <div className="mx-4 mb-2 h-px bg-white/10" />
 
       {/* Navigation */}
-      <nav className="flex-1 px-4 space-y-5 overflow-y-auto">
+      <nav className="flex-1 px-4 py-2 space-y-6 overflow-y-auto">
         {sections.map((section) => (
-          <div key={section.label} className="space-y-1.5">
-            {/* Section label */}
-            <div className="px-3 text-[10px] font-semibold tracking-[0.15em] uppercase text-[#FFFDF9]/40 select-none">
+          <div key={section.label} className="space-y-2">
+            {/* Section label — 24px above (via space-y-6), 8px below */}
+            <div className="px-3 text-xs font-normal text-[#FFFDF9]/55 select-none">
               {section.label}
             </div>
 
-            {/* Section links */}
+            {/* Section links — 36px rows, 4px gap */}
             <div className="space-y-1">
               {section.links.map(({ to, icon: Icon, label }) => (
                 <NavLink
@@ -108,15 +113,25 @@ function SidebarContent({ onClose }: { onClose: () => void }) {
                   to={to}
                   end={to === "/"}
                   onClick={onClose}
-                  className={({ isActive }) => cn(
-                    "flex items-center gap-3 px-3 py-2 text-sm font-medium transition-all duration-200 rounded-lg select-none",
-                    isActive
-                      ? "bg-surface text-accent shadow-[0_4px_12px_rgba(0,0,0,0.12)] font-semibold scale-[1.02]"
-                      : "text-white/70 hover:text-white hover:bg-white/[0.06] hover:translate-x-1"
-                  )}
+                  className={({ isActive }) =>
+                    cn(
+                      "flex items-center gap-3 h-9 px-3 text-sm rounded-lg select-none transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
+                      isActive
+                        ? "bg-surface text-accent font-medium"
+                        : "text-[#FFFDF9]/75 font-normal hover:text-[#FFFDF9] hover:bg-white/[0.08]"
+                    )
+                  }
                 >
-                  <Icon size={16} className="flex-shrink-0 opacity-80" />
-                  <span>{label}</span>
+                  {({ isActive }) => (
+                    <>
+                      <Icon
+                        size={20}
+                        weight={isActive ? "duotone" : "regular"}
+                        className="shrink-0"
+                      />
+                      <span className="truncate">{label}</span>
+                    </>
+                  )}
                 </NavLink>
               ))}
             </div>
@@ -125,8 +140,8 @@ function SidebarContent({ onClose }: { onClose: () => void }) {
       </nav>
 
       {/* Footer */}
-      <div className="px-7 py-4 text-[#FFFDF9]/30 text-[10px] tracking-wider border-t border-white/[0.04] bg-black/10 select-none">
-        SYSTEM VERSION 0.1.0
+      <div className="px-7 py-4 text-[#FFFDF9]/45 font-mono text-xs border-t border-white/10 select-none">
+        Version 0.1.0
       </div>
     </>
   )
