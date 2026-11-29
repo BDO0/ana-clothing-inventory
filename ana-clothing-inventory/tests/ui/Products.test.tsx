@@ -1,11 +1,28 @@
 // UI tests — Products page with React Testing Library
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Products from "../../src/pages/Products";
 import { createProduct } from "../../src/engine/product-service";
 import { resetDatabase } from "../utils/testHelpers";
 import "@testing-library/jest-dom/vitest";
+
+function mockMatchMedia(viewportWidth: number) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => {
+    const match = query.match(/min-width:\s*(\d+)px/);
+    const minWidth = match ? Number(match[1]) : 0;
+    return {
+      matches: viewportWidth >= minWidth,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    };
+  });
+}
 
 describe("Products page", () => {
   beforeEach(async () => {
@@ -96,5 +113,42 @@ describe("Products page", () => {
 
     // Count should be updated
     expect(screen.getByText("1 product")).toBeInTheDocument();
+  });
+
+  it("keeps product names wrappable and uses container stacking on narrow cards", async () => {
+    mockMatchMedia(390);
+    const longName = "Heavyweight Oversized Organic Cotton Pullover Hoodie";
+    await createProduct({ name: longName });
+
+    render(<Products />);
+
+    const nameEl = await screen.findByText(longName);
+    expect(nameEl).not.toHaveClass("truncate");
+    expect(nameEl).toHaveClass("break-words");
+
+    // Card root is a CSS container so vars/units stack below the name when narrow
+    expect(nameEl.closest(".\\@container")).not.toBeNull();
+  });
+
+  it("stays single-column on iPad widths and uses two columns at desktop xl (1280px+)", async () => {
+    await createProduct({ name: "Alpha Jacket" });
+    await createProduct({ name: "Beta Shirt" });
+
+    mockMatchMedia(768);
+    const { container, unmount } = render(<Products />);
+    await screen.findByText("Alpha Jacket");
+    expect(container.querySelector(".grid-cols-2")).toBeNull();
+    unmount();
+
+    mockMatchMedia(1024);
+    const { container: ipadLandscape, unmount: unmountLandscape } = render(<Products />);
+    await screen.findByText("Alpha Jacket");
+    expect(ipadLandscape.querySelector(".grid-cols-2")).toBeNull();
+    unmountLandscape();
+
+    mockMatchMedia(1280);
+    const { container: desktop } = render(<Products />);
+    await screen.findByText("Alpha Jacket");
+    expect(desktop.querySelector(".grid-cols-2")).not.toBeNull();
   });
 });

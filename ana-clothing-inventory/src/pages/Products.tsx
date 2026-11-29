@@ -1,6 +1,6 @@
 // Products — garment catalog with expandable color/size stock matrices
 import { useCallback, useEffect, useState } from "react"
-import { Plus, ChevronDown, ChevronRight, Edit2 } from "lucide-react"
+import { CaretDown, CaretRight, PencilSimple, Plus } from "@phosphor-icons/react"
 import { getAllProducts, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { createProduct, createVariant, editProduct, editVariant } from "../engine/product-service"
@@ -14,18 +14,18 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-function useIsDesktop() {
-  const [isDesktop, setIsDesktop] = useState(() => {
+function useIsTwoColumn() {
+  const [isTwoColumn, setIsTwoColumn] = useState(() => {
     if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      return window.matchMedia("(min-width: 768px)").matches
+      return window.matchMedia("(min-width: 1280px)").matches
     }
     return false
   })
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
-    const media = window.matchMedia("(min-width: 768px)")
-    const update = () => setIsDesktop(media.matches)
+    const media = window.matchMedia("(min-width: 1280px)")
+    const update = () => setIsTwoColumn(media.matches)
 
     if (media.addEventListener) {
       media.addEventListener("change", update)
@@ -40,7 +40,7 @@ function useIsDesktop() {
     return () => legacy.removeListener?.(update)
   }, [])
 
-  return isDesktop
+  return isTwoColumn
 }
 
 type ProductVariantData = { variants: Variant[]; stocks: Record<string, number>; total: number }
@@ -96,7 +96,7 @@ async function fetchVariantData(products: Product[]): Promise<Record<string, Pro
 }
 
 export default function Products() {
-  const isDesktop = useIsDesktop()
+  const isTwoColumn = useIsTwoColumn()
   const [products, setProducts] = useState<Product[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [vData, setVData] = useState<Record<string, ProductVariantData>>({})
@@ -265,7 +265,7 @@ export default function Products() {
           </div>
           <Skeleton className="h-9 w-32 rounded-md" />
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-16 rounded-xl" />
           ))}
@@ -286,42 +286,48 @@ export default function Products() {
     const isLowStock = d ? d.total <= 5 : false
 
     return (
-      <SurfaceCard key={p.id} className="overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
+      <SurfaceCard key={p.id} className="@container overflow-hidden">
+        <div className="flex items-center justify-between gap-2.5 px-3.5 py-3 @[500px]:px-4">
           <button
             type="button"
             onClick={() => toggleExpand(p.id)}
             aria-expanded={isExpanded}
-            className="flex flex-1 items-center justify-between gap-4 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex flex-1 items-start @[500px]:items-center gap-2.5 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-muted shrink-0">
-                {isExpanded ? (
-                  <ChevronDown size={16} strokeWidth={1.5} />
-                ) : (
-                  <ChevronRight size={16} strokeWidth={1.5} />
-                )}
-              </span>
-              <span className="text-sm font-medium text-text truncate">{p.name}</span>
-            </div>
+            <span className="text-muted shrink-0 mt-0.5 @[500px]:mt-0">
+              {isExpanded ? (
+                <CaretDown size={16} weight="regular" className="shrink-0" />
+              ) : (
+                <CaretRight size={16} weight="regular" className="shrink-0" />
+              )}
+            </span>
 
-            <div className="flex items-center gap-4 shrink-0 font-mono text-xs tabular-nums">
-              <span className="text-muted">
-                {d
-                  ? `${visibleVariants.length} ${visibleVariants.length === 1 ? "var" : "vars"}`
-                  : "—"}
+            <div className="flex flex-1 flex-col @[500px]:flex-row @[500px]:items-center @[500px]:justify-between gap-1 @[500px]:gap-4 min-w-0">
+              <span className="text-sm font-medium leading-snug text-text break-words">
+                {p.name}
               </span>
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1.5 min-w-[72px] justify-end font-medium",
-                  !d ? "text-muted" : isLowStock ? "text-error" : "text-text"
-                )}
-              >
-                {d && isLowStock && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-error shrink-0" aria-hidden="true" />
-                )}
-                {d ? `${d.total.toLocaleString()} ${d.total === 1 ? "unit" : "units"}` : "—"}
-              </span>
+
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 @[500px]:gap-4 shrink-0 font-mono text-xs tabular-nums">
+                <span className="text-muted">
+                  {d
+                    ? `${visibleVariants.length} ${visibleVariants.length === 1 ? "var" : "vars"}`
+                    : "—"}
+                </span>
+                <span className="text-border @[500px]:hidden" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 @[500px]:min-w-[72px] @[500px]:justify-end font-medium",
+                    !d ? "text-muted" : isLowStock ? "text-error" : "text-text"
+                  )}
+                >
+                  {d && isLowStock && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-error shrink-0" aria-hidden="true" />
+                  )}
+                  {d ? `${d.total.toLocaleString()} ${d.total === 1 ? "unit" : "units"}` : "—"}
+                </span>
+              </div>
             </div>
           </button>
 
@@ -335,7 +341,7 @@ export default function Products() {
               className="h-8 w-8 p-0 text-muted hover:text-text"
               onClick={() => setEditProductForm({ id: p.id, name: p.name })}
             >
-              <Edit2 size={15} strokeWidth={1.5} />
+              <PencilSimple size={18} weight="regular" className="shrink-0" />
             </Button>
           </div>
         </div>
@@ -464,7 +470,7 @@ export default function Products() {
                       setVariantForm({ productId: p.id, size: "", color: "", sku: "" })
                     }}
                   >
-                    <Plus size={14} strokeWidth={1.5} />
+                    <Plus size={16} weight="regular" className="shrink-0" />
                     Add variant
                   </Button>
                 </div>
@@ -478,7 +484,7 @@ export default function Products() {
   return (
     <div className="space-y-8">
       <header className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
             Products
           </h1>
@@ -504,13 +510,14 @@ export default function Products() {
 
         <Button
           type="button"
+          className="shrink-0"
           onClick={() => {
             setShowProductModal(true)
             setProductNameError("")
           }}
         >
-          <Plus size={16} strokeWidth={1.5} />
-          <span className="hidden md:inline">Add product</span>
+          <Plus size={18} weight="regular" className="shrink-0" />
+          <span className="sr-only md:not-sr-only">Add product</span>
         </Button>
       </header>
 
@@ -523,12 +530,12 @@ export default function Products() {
       )}
 
       {products.length > 0 &&
-        (isDesktop ? (
+        (isTwoColumn ? (
           <div className="grid grid-cols-2 gap-4 items-start">
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4 min-w-0">
               {products.filter((_, i) => i % 2 === 0).map(renderProductCard)}
             </div>
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4 min-w-0">
               {products.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
             </div>
           </div>
