@@ -1,7 +1,7 @@
 // Adjustments — record inventory corrections (add or remove) with live ledger preview
 import { useEffect, useState } from "react"
 import { AlertCircle, AlertTriangle, Check, Minus, Plus, SlidersHorizontal } from "lucide-react"
-import { getAllProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
+import { getActiveProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { recordAdjustment, stockIn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -33,7 +33,7 @@ export default function Adjustments() {
   const [errors, setErrors] = useState<{ qty?: string; variant?: string }>({})
 
   useEffect(() => {
-    getAllProductsAlphabetical().then((all) => {
+    getActiveProductsAlphabetical().then((all) => {
       setProducts(all)
       setLoading(false)
     })
@@ -43,7 +43,7 @@ export default function Adjustments() {
   useEffect(
     () =>
       onSyncPulled(() => {
-        getAllProductsAlphabetical().then((all) => {
+        getActiveProductsAlphabetical().then((all) => {
           setProducts(all)
           setLoading(false)
         })

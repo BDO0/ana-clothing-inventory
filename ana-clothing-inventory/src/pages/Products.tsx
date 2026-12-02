@@ -1,9 +1,23 @@
 // Products — garment catalog with expandable color/size stock matrices
 import { useCallback, useEffect, useState } from "react"
-import { CaretDown, CaretRight, PencilSimple, Plus } from "@phosphor-icons/react"
+import {
+  Archive,
+  ArrowCounterClockwise,
+  CaretDown,
+  CaretRight,
+  PencilSimple,
+  Plus,
+} from "@phosphor-icons/react"
 import { getAllProducts, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
-import { createProduct, createVariant, editProduct, editVariant } from "../engine/product-service"
+import {
+  archiveProduct,
+  createProduct,
+  createVariant,
+  editProduct,
+  editVariant,
+  restoreProduct,
+} from "../engine/product-service"
 import { db } from "../db/database"
 import { onSyncPulled } from "../sync/sync-events"
 import type { Product, Variant } from "../db/models"
@@ -118,6 +132,12 @@ export default function Products() {
     size: string
     color: string
     sku: string
+  } | null>(null)
+  const [showArchived, setShowArchived] = useState(false)
+  const [archiveTarget, setArchiveTarget] = useState<{
+    id: string
+    name: string
+    totalUnits: number
   } | null>(null)
 
   const applyProducts = useCallback((rows: Product[]) => {
@@ -255,6 +275,22 @@ export default function Products() {
     await reloadVariants(productId)
   }
 
+  async function handleConfirmArchive() {
+    if (!archiveTarget) return
+    await archiveProduct(archiveTarget.id)
+    setArchiveTarget(null)
+    await loadProducts()
+  }
+
+  async function handleRestoreProduct(id: string) {
+    const remainingArchived = products.filter((p) => !!p.archived_at && p.id !== id).length
+    await restoreProduct(id)
+    if (remainingArchived === 0) {
+      setShowArchived(false)
+    }
+    await loadProducts()
+  }
+
   if (loading) {
     return (
       <div className="space-y-8">
@@ -274,19 +310,28 @@ export default function Products() {
     )
   }
 
-  const loadedEntries = Object.values(vData)
-  const hasVariantSummary = products.length > 0 && loadedEntries.length === products.length
-  const totalVariants = loadedEntries.reduce((sum, entry) => sum + entry.variants.length, 0)
-  const totalUnits = loadedEntries.reduce((sum, entry) => sum + entry.total, 0)
+  const activeProducts = products.filter((p) => !p.archived_at)
+  const archivedProducts = products.filter((p) => !!p.archived_at)
+  const viewingArchived = showArchived && archivedProducts.length > 0
+  const displayedProducts = viewingArchived ? archivedProducts : activeProducts
+
+  const displayedEntries = displayedProducts
+    .map((p) => vData[p.id])
+    .filter((entry): entry is ProductVariantData => Boolean(entry))
+  const hasVariantSummary =
+    displayedProducts.length > 0 && displayedEntries.length === displayedProducts.length
+  const totalVariants = displayedEntries.reduce((sum, entry) => sum + entry.variants.length, 0)
+  const totalUnits = displayedEntries.reduce((sum, entry) => sum + entry.total, 0)
 
   function renderProductCard(p: Product) {
     const d = vData[p.id]
     const isExpanded = expanded.has(p.id)
     const visibleVariants = d ? d.variants : []
     const isLowStock = d ? d.total <= 5 : false
+    const isArchived = Boolean(p.archived_at)
 
     return (
-      <SurfaceCard key={p.id} className="@container overflow-hidden">
+      <SurfaceCard key={p.id} className={cn("@container overflow-hidden", isArchived && "opacity-85")}>
         <div className="flex items-center justify-between gap-2.5 px-3.5 py-3 @[500px]:px-4">
           <button
             type="button"
@@ -303,9 +348,16 @@ export default function Products() {
             </span>
 
             <div className="flex flex-1 flex-col @[500px]:flex-row @[500px]:items-center @[500px]:justify-between gap-1 @[500px]:gap-4 min-w-0">
-              <span className="text-sm font-medium leading-snug text-text break-words">
-                {p.name}
-              </span>
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-sm font-medium leading-snug text-text break-words">
+                  {p.name}
+                </span>
+                {isArchived && (
+                  <span className="inline-flex items-center rounded-md border border-border bg-bg px-1.5 py-0.5 text-[11px] font-medium text-muted shrink-0">
+                    Phased out
+                  </span>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 @[500px]:gap-4 shrink-0 font-mono text-xs tabular-nums">
                 <span className="text-muted">
@@ -331,18 +383,48 @@ export default function Products() {
             </div>
           </button>
 
-          <div className="pl-2 border-l border-border shrink-0">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label={`Edit ${p.name}`}
-              title="Edit product"
-              className="h-8 w-8 p-0 text-muted hover:text-text"
-              onClick={() => setEditProductForm({ id: p.id, name: p.name })}
-            >
-              <PencilSimple size={18} weight="regular" className="shrink-0" />
-            </Button>
+          <div className="flex items-center gap-1 pl-2 border-l border-border shrink-0">
+            {isArchived ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Restore ${p.name}`}
+                title="Restore product"
+                className="h-8 px-2 text-xs text-muted hover:text-text gap-1.5"
+                onClick={() => void handleRestoreProduct(p.id)}
+              >
+                <ArrowCounterClockwise size={18} weight="regular" className="shrink-0" />
+                <span className="hidden sm:inline">Restore</span>
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Edit ${p.name}`}
+                  title="Edit product"
+                  className="h-8 w-8 p-0 text-muted hover:text-text"
+                  onClick={() => setEditProductForm({ id: p.id, name: p.name })}
+                >
+                  <PencilSimple size={18} weight="regular" className="shrink-0" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Phase out ${p.name}`}
+                  title="Phase out product"
+                  className="h-8 w-8 p-0 text-muted hover:text-error"
+                  onClick={() =>
+                    setArchiveTarget({ id: p.id, name: p.name, totalUnits: d?.total ?? 0 })
+                  }
+                >
+                  <Archive size={18} weight="regular" className="shrink-0" />
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -415,6 +497,29 @@ export default function Products() {
                                     {variantsInCell.map((variant) => {
                                       const stock = d.stocks[variant.id] ?? 0
                                       const low = stock <= 5
+                                      if (isArchived) {
+                                        return (
+                                          <div
+                                            key={variant.id}
+                                            className="flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center"
+                                          >
+                                            <span
+                                              className={cn(
+                                                "font-mono text-[13px] font-medium leading-4 tabular-nums",
+                                                low ? "text-error" : "text-text"
+                                              )}
+                                            >
+                                              {stock.toLocaleString()}
+                                            </span>
+                                            <span
+                                              className="font-mono text-[11px] leading-4 text-muted truncate max-w-[72px]"
+                                              title={variant.sku}
+                                            >
+                                              {variant.sku || "No SKU"}
+                                            </span>
+                                          </div>
+                                        )
+                                      }
                                       return (
                                         <button
                                           key={variant.id}
@@ -460,20 +565,22 @@ export default function Products() {
                   </div>
                 )}
 
-                <div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setVariantErrors({})
-                      setVariantForm({ productId: p.id, size: "", color: "", sku: "" })
-                    }}
-                  >
-                    <Plus size={16} weight="regular" className="shrink-0" />
-                    Add variant
-                  </Button>
-                </div>
+                {!isArchived && (
+                  <div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setVariantErrors({})
+                        setVariantForm({ productId: p.id, size: "", color: "", sku: "" })
+                      }}
+                    >
+                      <Plus size={16} weight="regular" className="shrink-0" />
+                      Add variant
+                    </Button>
+                  </div>
+                )}
               </div>
             )
           })()}
@@ -483,14 +590,21 @@ export default function Products() {
 
   return (
     <div className="space-y-8">
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div className="space-y-1 min-w-0">
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
-            Products
+            {viewingArchived ? "Phased-out Products" : "Products"}
           </h1>
           <p className="flex flex-wrap items-center gap-2 text-[13px] text-muted m-0">
             <span>
-              {products.length} {products.length === 1 ? "product" : "products"}
+              {displayedProducts.length}{" "}
+              {viewingArchived
+                ? displayedProducts.length === 1
+                  ? "phased-out product"
+                  : "phased-out products"
+                : displayedProducts.length === 1
+                  ? "product"
+                  : "products"}
             </span>
             {hasVariantSummary && (
               <>
@@ -508,40 +622,67 @@ export default function Products() {
           </p>
         </div>
 
-        <Button
-          type="button"
-          className="shrink-0"
-          onClick={() => {
-            setShowProductModal(true)
-            setProductNameError("")
-          }}
-        >
-          <Plus size={18} weight="regular" className="shrink-0" />
-          <span className="sr-only md:not-sr-only">Add product</span>
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          {archivedProducts.length > 0 && (
+            <Button
+              type="button"
+              variant={viewingArchived ? "secondary" : "outline"}
+              size="sm"
+              className="h-9 shrink-0"
+              onClick={() => setShowArchived((prev) => !prev)}
+            >
+              <Archive
+                size={18}
+                weight={viewingArchived ? "duotone" : "regular"}
+                className="shrink-0"
+              />
+              <span>
+                {viewingArchived
+                  ? "Active"
+                  : `Phased out (${archivedProducts.length})`}
+              </span>
+            </Button>
+          )}
+
+          {!viewingArchived && (
+            <Button
+              type="button"
+              className="shrink-0"
+              onClick={() => {
+                setShowProductModal(true)
+                setProductNameError("")
+              }}
+            >
+              <Plus size={18} weight="regular" className="shrink-0" />
+              <span className="sr-only md:not-sr-only">Add product</span>
+            </Button>
+          )}
+        </div>
       </header>
 
-      {products.length === 0 && (
+      {displayedProducts.length === 0 && (
         <SurfaceCard className="p-10 text-center">
           <p className="text-[13px] text-muted m-0">
-            No products yet — add your first product to start tracking stock
+            {archivedProducts.length > 0 && !viewingArchived
+              ? "All products are phased out — view Phased out above to restore one, or add a new product"
+              : "No products yet — add your first product to start tracking stock"}
           </p>
         </SurfaceCard>
       )}
 
-      {products.length > 0 &&
+      {displayedProducts.length > 0 &&
         (isTwoColumn ? (
           <div className="grid grid-cols-2 gap-4 items-start">
             <div className="flex flex-col gap-4 min-w-0">
-              {products.filter((_, i) => i % 2 === 0).map(renderProductCard)}
+              {displayedProducts.filter((_, i) => i % 2 === 0).map(renderProductCard)}
             </div>
             <div className="flex flex-col gap-4 min-w-0">
-              {products.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
+              {displayedProducts.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {products.map(renderProductCard)}
+            {displayedProducts.map(renderProductCard)}
           </div>
         ))}
 
@@ -735,6 +876,39 @@ export default function Products() {
               <Button type="submit">Save changes</Button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!archiveTarget}
+        onClose={() => setArchiveTarget(null)}
+        title="Phase out product"
+      >
+        {archiveTarget && (
+          <div className="space-y-4">
+            <p className="text-[13px] text-text leading-relaxed m-0">
+              <span className="font-medium">{archiveTarget.name}</span> will be hidden from
+              Products, Sales, Stock In, Returns, and Adjustments across all devices. All past
+              sales, ledger, and analytics history will be kept, and you can restore it anytime.
+            </p>
+            {archiveTarget.totalUnits > 0 && (
+              <p className="text-xs text-error bg-error/[0.06] border border-error/20 rounded-lg px-3 py-2 m-0">
+                This product still has{" "}
+                <span className="font-mono font-medium tabular-nums">
+                  {archiveTarget.totalUnits.toLocaleString()}
+                </span>{" "}
+                {archiveTarget.totalUnits === 1 ? "unit" : "units"} on hand.
+              </p>
+            )}
+            <div className="flex gap-2 justify-end pt-1">
+              <Button type="button" variant="outline" onClick={() => setArchiveTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" onClick={() => void handleConfirmArchive()}>
+                Phase out
+              </Button>
+            </div>
+          </div>
         )}
       </Modal>
     </div>

@@ -15,9 +15,19 @@ export async function getAllProducts(): Promise<Product[]> {
 
 /**
  * Get all products, sorted alphabetically by name.
+ * Includes phased-out (archived) products — used by History, Ledger, Reports, and Analytics.
  */
 export async function getAllProductsAlphabetical(): Promise<Product[]> {
   const products = await db.products.toArray();
+  return products.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/**
+ * Get active (non-phased-out) products, sorted alphabetically by name.
+ * Used by operational pickers (Sales, Stock In, Returns, Adjustments).
+ */
+export async function getActiveProductsAlphabetical(): Promise<Product[]> {
+  const products = await db.products.filter((p) => !p.archived_at).toArray();
   return products.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 

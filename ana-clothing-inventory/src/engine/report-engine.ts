@@ -3,7 +3,7 @@
 
 import { db } from "../db/database";
 import { getTopProducts, getStockSummary } from "./analytics-engine";
-import { getAllProductsAlphabetical, getAllVariants } from "./queries";
+import { getActiveProductsAlphabetical, getAllProductsAlphabetical, getAllVariants } from "./queries";
 import { getStockMap } from "./stock-engine";
 import { endOfDay, parseDateInput, startOfDay, toDateInput } from "../lib/date-range";
 import type { Variant } from "../db/models";
@@ -39,13 +39,16 @@ export interface InventoryReport {
  */
 export async function generateInventoryReport(): Promise<InventoryReport> {
   const [products, variants, stockMap] = await Promise.all([
-    getAllProductsAlphabetical(),
+    getActiveProductsAlphabetical(),
     getAllVariants(),
     getStockMap(),
   ]);
 
+  const activeProductIds = new Set(products.map((p) => p.id));
+  const activeVariants = variants.filter((v) => activeProductIds.has(v.product_id));
+
   const variantsByProduct = new Map<string, Variant[]>();
-  for (const v of variants) {
+  for (const v of activeVariants) {
     const list = variantsByProduct.get(v.product_id) ?? [];
     list.push(v);
     variantsByProduct.set(v.product_id, list);
@@ -79,7 +82,7 @@ export async function generateInventoryReport(): Promise<InventoryReport> {
     generatedAt: new Date().toISOString(),
     items,
     totalProducts: products.length,
-    totalVariants: variants.length,
+    totalVariants: activeVariants.length,
     totalStock,
   };
 }

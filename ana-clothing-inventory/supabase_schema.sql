@@ -4,6 +4,7 @@
 -- For an existing database, use the individual patch files:
 --   • supabase_rls_patch.sql      — RLS policy migration
 --   • supabase_audit_migration.sql — user_id audit column
+--   • supabase_archive_migration.sql — archived_at column for phased-out products
 --   • supabase_realtime_publication.sql — add the three tables to the realtime
 --     publication (needed for instant cross-device sync; without it the realtime
 --     channel subscribes successfully but never receives a single event)
@@ -18,7 +19,8 @@ CREATE TABLE public.products (
     name        TEXT        NOT NULL,
     category_id UUID,
     description TEXT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    archived_at TIMESTAMPTZ NULL
 );
 
 -- Variants Table

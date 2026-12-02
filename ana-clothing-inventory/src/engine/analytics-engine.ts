@@ -156,11 +156,15 @@ export async function getStockSummary(): Promise<StockSummary> {
     getStockMap(),
   ]);
 
+  const activeProducts = products.filter((p) => !p.archived_at);
+  const activeProductIds = new Set(activeProducts.map((p) => p.id));
+  const activeVariants = variants.filter((v) => activeProductIds.has(v.product_id));
+
   let totalStock = 0;
   let lowStockItems = 0;
   let outOfStockItems = 0;
 
-  for (const variant of variants) {
+  for (const variant of activeVariants) {
     const stock = stockMap.get(variant.id) ?? 0;
     totalStock += stock;
     if (stock > 0 && stock <= LOW_STOCK_THRESHOLD) lowStockItems += 1;
@@ -168,8 +172,8 @@ export async function getStockSummary(): Promise<StockSummary> {
   }
 
   return {
-    totalProducts: products.length,
-    totalVariants: variants.length,
+    totalProducts: activeProducts.length,
+    totalVariants: activeVariants.length,
     totalStock,
     lowStockItems,
     outOfStockItems,
@@ -306,6 +310,9 @@ export async function getClothingInsights(daysWindow = 30): Promise<ClothingInsi
   ]);
 
   const productMap = new Map(products.map((p) => [p.id, p.name]));
+  const archivedProductIds = new Set(
+    products.filter((p) => !!p.archived_at).map((p) => p.id)
+  );
   const variantMap = new Map(variants.map((v) => [v.id, v]));
 
   const recentSalesByVariant = new Map<string, number>();
@@ -361,6 +368,9 @@ export async function getClothingInsights(daysWindow = 30): Promise<ClothingInsi
   const deadStock: DeadStockItem[] = [];
 
   for (const variant of variants) {
+    // Phased-out products should not trigger restock or dead-stock alerts.
+    if (archivedProductIds.has(variant.product_id)) continue;
+
     const stock = stockMap.get(variant.id) ?? 0;
     const soldLast30d = recentSalesByVariant.get(variant.id) ?? 0;
     const productName = productMap.get(variant.product_id) ?? "Unknown product";

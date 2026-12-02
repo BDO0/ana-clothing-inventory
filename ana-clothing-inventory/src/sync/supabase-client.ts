@@ -287,7 +287,7 @@ export class SupabaseClient {
   async getProducts(): Promise<import("./dto").ProductDTO[]> {
     return this.getCollection<import("./dto").ProductDTO>(
       "products",
-      "select=id,name,category_id,description,created_at&order=created_at.asc"
+      "select=id,name,category_id,description,created_at,archived_at&order=created_at.asc"
     );
   }
 

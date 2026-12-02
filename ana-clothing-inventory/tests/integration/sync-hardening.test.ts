@@ -7,7 +7,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { db, updateVariant } from "../../src/db/database";
-import { createProduct, createVariant } from "../../src/engine/product-service";
+import { createProduct, createVariant, archiveProduct, restoreProduct } from "../../src/engine/product-service";
+import { getActiveProductsAlphabetical, getAllProductsAlphabetical } from "../../src/engine/queries";
 import { SyncEngine } from "../../src/sync/sync-engine";
 import { getPullStatus } from "../../src/sync/sync-monitor";
 import { markFailed } from "../../src/sync/sync-queue";
@@ -24,6 +25,7 @@ import {
   setCloudData,
   resetCloudData,
   getVariantPatches,
+  getProductPatches,
   getDeleteRequests,
 } from "../mocks/supabaseHandlers";
 import { resetDatabase } from "../utils/testHelpers";
@@ -607,6 +609,84 @@ describe("hardening — 23503 FK self-healing and non-blocking queue", () => {
     await SyncEngine.getInstance(engineConfig).processQueue(true);
 
     expect(order).toEqual(["PRODUCT", "VARIANT", "EVENT"]);
+  });
+});
+
+describe("cloud-synced product phase-out (archive & restore)", () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    resetCloudData();
+    server.resetHandlers(...successHandlers);
+    SyncEngine.resetInstance();
+    Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+  });
+
+  it("pushes archived_at ISO timestamp on archive and explicit null on restore", async () => {
+    const productId = await createProduct({ name: "Seasonal Cardigan" });
+    await db.sync_queue.clear();
+
+    await archiveProduct(productId);
+    expect((await getActiveProductsAlphabetical()).map((p) => p.id)).toEqual([]);
+    expect((await getAllProductsAlphabetical()).map((p) => p.id)).toEqual([productId]);
+
+    await SyncEngine.getInstance(engineConfig).processQueue(true);
+
+    const patchesAfterArchive = getProductPatches();
+    expect(patchesAfterArchive).toHaveLength(1);
+    expect(typeof patchesAfterArchive[0].archived_at).toBe("string");
+
+    await restoreProduct(productId);
+    expect((await getActiveProductsAlphabetical()).map((p) => p.id)).toEqual([productId]);
+
+    await SyncEngine.getInstance(engineConfig).processQueue(true);
+
+    const patchesAfterRestore = getProductPatches();
+    expect(patchesAfterRestore).toHaveLength(2);
+    expect(patchesAfterRestore[1].archived_at).toBeNull();
+  });
+
+  it("pulls remote archived_at changes onto another device", async () => {
+    const archivedIso = "2026-12-02T10:00:00.000Z";
+    setCloudData({
+      products: [
+        {
+          id: "prod-remote-arch",
+          name: "Discontinued Jacket",
+          category_id: null,
+          description: null,
+          created_at: "2026-01-01T00:00:00.000Z",
+          archived_at: archivedIso,
+        },
+      ],
+      variants: [],
+      events: [],
+    });
+
+    await SyncEngine.getInstance(engineConfig).pullFromCloud();
+
+    const stored = await db.products.get("prod-remote-arch");
+    expect(stored?.archived_at).toBe(Date.parse(archivedIso));
+    expect(await getActiveProductsAlphabetical()).toHaveLength(0);
+    expect(await getAllProductsAlphabetical()).toHaveLength(1);
+
+    // Remote device restores it
+    setCloudData({
+      products: [
+        {
+          id: "prod-remote-arch",
+          name: "Discontinued Jacket",
+          category_id: null,
+          description: null,
+          created_at: "2026-01-01T00:00:00.000Z",
+          archived_at: null,
+        },
+      ],
+    });
+
+    const result = await SyncEngine.getInstance(engineConfig).pullFromCloud();
+    expect(result.changed).toBe(1);
+    expect((await db.products.get("prod-remote-arch"))?.archived_at).toBeNull();
+    expect(await getActiveProductsAlphabetical()).toHaveLength(1);
   });
 });
 

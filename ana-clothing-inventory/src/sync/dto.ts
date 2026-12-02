@@ -59,6 +59,7 @@ export interface ProductDTO {
   category_id?: string;
   description?: string;
   created_at: string;
+  archived_at?: string | null;
 }
 
 export function toProductDTO(product: import("../db/models").Product): ProductDTO {
@@ -68,6 +69,7 @@ export function toProductDTO(product: import("../db/models").Product): ProductDT
     category_id: product.category_id || undefined,
     description: product.description || undefined,
     created_at: new Date(product.created_at).toISOString(),
+    archived_at: product.archived_at ? new Date(product.archived_at).toISOString() : null,
   };
 }
 
@@ -133,6 +135,7 @@ export function fromProductDTO(dto: ProductDTO): import("../db/models").Product 
     category_id: dto.category_id,
     description: dto.description,
     created_at: new Date(dto.created_at).getTime(),
+    archived_at: dto.archived_at ? new Date(dto.archived_at).getTime() : null,
     synced: true, // Data from cloud is already synced
   };
 }

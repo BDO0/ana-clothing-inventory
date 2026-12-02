@@ -1,7 +1,7 @@
 // Returns — record customer returns with live ledger preview
 import { useEffect, useState } from "react"
 import { AlertCircle, Check, Undo2 } from "lucide-react"
-import { getAllProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
+import { getActiveProductsAlphabetical, getVariantsByProduct } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { recordReturn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -30,7 +30,7 @@ export default function Returns() {
   const [errors, setErrors] = useState<{ qty?: string; variant?: string }>({})
 
   useEffect(() => {
-    getAllProductsAlphabetical().then((all) => {
+    getActiveProductsAlphabetical().then((all) => {
       setProducts(all)
       setLoading(false)
     })
@@ -40,7 +40,7 @@ export default function Returns() {
   useEffect(
     () =>
       onSyncPulled(() => {
-        getAllProductsAlphabetical().then((all) => {
+        getActiveProductsAlphabetical().then((all) => {
           setProducts(all)
           setLoading(false)
         })

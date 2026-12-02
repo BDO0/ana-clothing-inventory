@@ -9,6 +9,8 @@ export interface Product {
   category_id?: string;
   description?: string;
   created_at: number;
+  /** Epoch ms when the product was phased out / archived, or null/undefined when active. */
+  archived_at?: number | null;
   synced?: boolean;
 }
 

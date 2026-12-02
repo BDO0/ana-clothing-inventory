@@ -47,3 +47,18 @@ export async function editVariant(
 ): Promise<void> {
   return dbUpdateVariant(id, updates);
 }
+
+/**
+ * Phase out (archive) a product across all devices.
+ * Preserves all variants and historical inventory events.
+ */
+export async function archiveProduct(id: string): Promise<void> {
+  return dbUpdateProduct(id, { archived_at: Date.now() });
+}
+
+/**
+ * Restore a previously phased-out product back to active status.
+ */
+export async function restoreProduct(id: string): Promise<void> {
+  return dbUpdateProduct(id, { archived_at: null });
+}

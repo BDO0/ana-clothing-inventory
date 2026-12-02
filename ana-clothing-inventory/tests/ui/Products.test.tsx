@@ -151,4 +151,52 @@ describe("Products page", () => {
     await screen.findByText("Alpha Jacket");
     expect(desktop.querySelector(".grid-cols-2")).not.toBeNull();
   });
+
+  it("phases out a product into the Phased out view and restores it back to active", async () => {
+    const user = userEvent.setup();
+    await createProduct({ name: "Old Season Coat" });
+    await createProduct({ name: "Active Tee" });
+
+    render(<Products />);
+
+    await screen.findByText("Old Season Coat");
+    expect(screen.getByText("2 products")).toBeInTheDocument();
+
+    // Open Phase out confirmation modal
+    await user.click(screen.getByRole("button", { name: "Phase out Old Season Coat" }));
+    expect(screen.getByText("Phase out product")).toBeInTheDocument();
+
+    // Confirm phase out
+    await user.click(screen.getByRole("button", { name: "Phase out" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Old Season Coat")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Active Tee")).toBeInTheDocument();
+    expect(screen.getByText("1 product")).toBeInTheDocument();
+
+    // Switch to Phased out view
+    await user.click(screen.getByRole("button", { name: /Phased out \(1\)/i }));
+    expect(await screen.findByText("Old Season Coat")).toBeInTheDocument();
+    expect(screen.getByText("Phased out")).toBeInTheDocument();
+
+    // Restore product
+    await user.click(screen.getByRole("button", { name: "Restore Old Season Coat" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("2 products")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Old Season Coat")).toBeInTheDocument();
+    expect(screen.getByText("Active Tee")).toBeInTheDocument();
+
+    // Phasing out another product afterwards must stay on the active view (not jump to phased-out)
+    await user.click(screen.getByRole("button", { name: "Phase out Active Tee" }));
+    await user.click(screen.getByRole("button", { name: "Phase out" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("1 product")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Old Season Coat")).toBeInTheDocument();
+    expect(screen.queryByText("Phased-out Products")).not.toBeInTheDocument();
+  });
 });

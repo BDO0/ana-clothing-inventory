@@ -91,6 +91,10 @@ export function buildLedgerSnapshot(input: LedgerSnapshotInput): LedgerSnapshot 
       totalSales += qty;
     }
 
+    // Keep phased-out products in any month where they had sales (preserving
+    // historical ledgers), but omit them from the idle list when they had none.
+    if (product?.archived_at && totalSales === 0) continue;
+
     const pName = product?.name ?? "Unknown Product";
     const details = variantDetails(variant);
     allRows.push({

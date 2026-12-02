@@ -1,7 +1,7 @@
 // Stock In — record incoming garment stock with live ledger preview
 import { useEffect, useState } from "react"
 import { AlertCircle, Check, ScanLine } from "lucide-react"
-import { getAllProductsAlphabetical, getVariantsByProduct, getAllVariants } from "../engine/queries"
+import { getActiveProductsAlphabetical, getVariantsByProduct, getAllVariants } from "../engine/queries"
 import { getStock } from "../engine/stock-engine"
 import { stockIn } from "../engine/inventory-service"
 import { onSyncPulled } from "../sync/sync-events"
@@ -37,7 +37,7 @@ export default function StockIn() {
   }, [])
 
   useEffect(() => {
-    getAllProductsAlphabetical().then((all) => {
+    getActiveProductsAlphabetical().then((all) => {
       setProducts(all)
       setLoading(false)
     })
@@ -47,7 +47,7 @@ export default function StockIn() {
   useEffect(
     () =>
       onSyncPulled(() => {
-        getAllProductsAlphabetical().then((all) => {
+        getActiveProductsAlphabetical().then((all) => {
           setProducts(all)
           setLoading(false)
         })
@@ -123,6 +123,14 @@ export default function StockIn() {
     const matched = allVariants.find((v) => v.sku === code || v.barcode === code)
     if (!matched) {
       setMessage({ type: "error", text: `No variant found for barcode ${code}` })
+      return
+    }
+    const activeProduct = products.find((p) => p.id === matched.product_id)
+    if (!activeProduct) {
+      setMessage({
+        type: "error",
+        text: `Barcode ${code} belongs to a phased-out product — restore it on Products to use it`,
+      })
       return
     }
     const variantList = await getVariantsByProduct(matched.product_id)

@@ -135,7 +135,8 @@ function sameProduct(a: Product, b: Product): boolean {
   return (
     a.name === b.name &&
     (a.category_id ?? null) === (b.category_id ?? null) &&
-    (a.description ?? null) === (b.description ?? null)
+    (a.description ?? null) === (b.description ?? null) &&
+    (a.archived_at ?? null) === (b.archived_at ?? null)
   );
 }
 

@@ -47,8 +47,12 @@ async function fetchDashboardData(): Promise<DashboardData> {
     getStockMap(),
   ])
 
+  const activeProducts = products.filter((p) => !p.archived_at)
+  const activeProductIds = new Set(activeProducts.map((p) => p.id))
+  const activeVariants = variants.filter((v) => activeProductIds.has(v.product_id))
+
   // One pass over the event log instead of one scan per variant.
-  const totalStock = variants.reduce((sum, variant) => sum + (stockMap.get(variant.id) ?? 0), 0)
+  const totalStock = activeVariants.reduce((sum, variant) => sum + (stockMap.get(variant.id) ?? 0), 0)
 
   const chartData: SalesPoint[] = []
   for (let i = 6; i >= 0; i--) {
@@ -62,8 +66,8 @@ async function fetchDashboardData(): Promise<DashboardData> {
   }
 
   return {
-    totalProducts: products.length,
-    totalVariants: variants.length,
+    totalProducts: activeProducts.length,
+    totalVariants: activeVariants.length,
     totalStock,
     recentEvents: events,
     metrics,

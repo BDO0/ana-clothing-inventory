@@ -119,4 +119,32 @@ describe("ledger — empty month", () => {
     expect(snapshot.idle).toHaveLength(1);
     expect(snapshot.totalUnitsInStock).toBe(12);
   });
+
+  it("omits phased-out products with no sales from idle, while keeping ones that sold in that month", () => {
+    const soldArchived = { ...product("p-arch-sold", "Vintage Tee"), archived_at: Date.now() };
+    const idleArchived = { ...product("p-arch-idle", "Old Hat"), archived_at: Date.now() };
+    const active = product("p-active", "Current Shirt");
+
+    const snapshot = buildLedgerSnapshot({
+      products: [soldArchived, idleArchived, active],
+      variants: [
+        variant("v-sold", "p-arch-sold", "M", "Black", "VT-M"),
+        variant("v-idle", "p-arch-idle", "One", "Tan", "OH-1"),
+        variant("v-act", "p-active", "L", "White", "CS-L"),
+      ],
+      stockByVariant: new Map([
+        ["v-sold", 0],
+        ["v-idle", 3],
+        ["v-act", 10],
+      ]),
+      salesByVariantDay: new Map([["v-sold", new Map([[5, 4]])]]),
+      year: YEAR,
+      month: MONTH,
+    });
+
+    expect(snapshot.selling.map((r) => r.id)).toEqual(["v-sold"]);
+    expect(snapshot.idle.map((r) => r.id)).toEqual(["v-act"]);
+    expect(snapshot.grandTotal).toBe(4);
+    expect(snapshot.totalUnitsInStock).toBe(10);
+  });
 });
