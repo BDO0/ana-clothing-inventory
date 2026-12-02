@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Products from "../../src/pages/Products";
-import { createProduct } from "../../src/engine/product-service";
+import { createProduct, createVariant } from "../../src/engine/product-service";
 import { resetDatabase } from "../utils/testHelpers";
 import "@testing-library/jest-dom/vitest";
 
@@ -201,5 +201,23 @@ describe("Products page", () => {
     });
     expect(screen.getByText("Old Season Coat")).toBeInTheDocument();
     expect(screen.queryByText("Phased-out Products")).not.toBeInTheDocument();
+  });
+
+  it("renders stacked mobile color/size chips alongside the desktop matrix when expanded", async () => {
+    const user = userEvent.setup();
+    const productId = await createProduct({ name: "Classic Tee" });
+    await createVariant({ product_id: productId, color: "Black", size: "M", sku: "CT-BLK-M" });
+    await createVariant({ product_id: productId, color: "Black", size: "L", sku: "CT-BLK-L" });
+
+    const { container } = render(<Products />);
+    const expandBtn = await screen.findByRole("button", { name: "Classic Tee" });
+    await user.click(expandBtn);
+
+    await waitFor(() => {
+      expect(container.querySelector(".sm\\:hidden")).not.toBeNull();
+      expect(container.querySelector("table")).not.toBeNull();
+    });
+    expect(screen.getAllByText("Black").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("M").length).toBeGreaterThanOrEqual(2);
   });
 });

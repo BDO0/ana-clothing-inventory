@@ -413,65 +413,174 @@ export default function Products() {
                 {visibleVariants.length === 0 ? (
                   <p className="text-[13px] text-muted m-0">No variants yet</p>
                 ) : (
-                  <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-                    <table className="w-full text-left border-collapse min-w-max">
-                      <thead>
-                        <tr className="bg-bg/60">
-                          <th className="px-3 py-2 border-b border-r border-border text-xs font-medium text-muted sticky left-0 z-10 bg-bg min-w-[104px]">
-                            Color / Size
-                          </th>
-                          {sizes.map((size) => (
-                            <th
-                              key={size}
-                              className="px-3 py-2 border-b border-border text-xs font-medium text-muted text-center min-w-[80px]"
-                            >
-                              {size}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {colors.map((color, idx) => (
-                          <tr
-                            key={color}
-                            className={cn(
-                              idx !== colors.length - 1 && "border-b border-border"
-                            )}
-                          >
-                            <td className="px-3 py-2.5 text-[13px] font-medium text-text border-r border-border sticky left-0 bg-surface z-10">
+                  <>
+                    {/* Mobile (< sm): stacked color groups with wrapping size/stock tiles — no horizontal swipe needed */}
+                    <div className="sm:hidden space-y-2">
+                      {colors.map((color) => {
+                        const colorVariants = visibleVariants
+                          .filter((v) => (v.color || "N/A").trim() === color)
+                          .sort((a, b) =>
+                            compareSizes((a.size || "N/A").trim(), (b.size || "N/A").trim())
+                          )
+
+                        return (
+                          <div key={color} className="space-y-1">
+                            <div className="text-[11px] font-medium text-muted px-0.5 truncate">
                               {color}
-                            </td>
-                            {sizes.map((size) => {
-                              const variantsInCell = visibleVariants.filter(
-                                (v) =>
-                                  (v.color || "N/A").trim() === color &&
-                                  (v.size || "N/A").trim() === size
-                              )
-                              if (variantsInCell.length === 0) {
+                            </div>
+                            <div className="grid grid-cols-2 gap-1">
+                              {colorVariants.map((variant) => {
+                                const stock = d.stocks[variant.id] ?? 0
+                                const low = stock <= 5
+                                const sizeLabel = (variant.size || "N/A").trim()
+                                const content = (
+                                  <>
+                                    <span className="text-[11px] font-medium text-text truncate">
+                                      {sizeLabel}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "font-mono text-[11px] font-medium tabular-nums shrink-0",
+                                        low ? "text-error" : "text-muted"
+                                      )}
+                                    >
+                                      {stock.toLocaleString()}
+                                    </span>
+                                  </>
+                                )
+
+                                if (isArchived) {
+                                  return (
+                                    <div
+                                      key={variant.id}
+                                      className="flex items-center justify-between gap-1 rounded-md border border-border/70 bg-surface px-1.5 py-1"
+                                    >
+                                      {content}
+                                    </div>
+                                  )
+                                }
+
+                                return (
+                                  <button
+                                    key={variant.id}
+                                    type="button"
+                                    title={`Edit ${variant.sku || `${color} ${sizeLabel}`}`}
+                                    onClick={() => {
+                                      setVariantErrors({})
+                                      setEditVariantForm({
+                                        id: variant.id,
+                                        productId: p.id,
+                                        size: variant.size ?? "",
+                                        color: variant.color ?? "",
+                                        sku: variant.sku ?? "",
+                                      })
+                                    }}
+                                    className="flex items-center justify-between gap-1 rounded-md border border-border/70 bg-surface px-1.5 py-1 text-left transition-colors duration-150 hover:border-border hover:bg-bg/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                  >
+                                    {content}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    {/* Tablet & Desktop (sm+): full Color × Size matrix table */}
+                    <div className="hidden sm:block overflow-x-auto rounded-lg border border-border bg-surface">
+                      <table className="w-full text-left border-collapse min-w-max">
+                        <thead>
+                          <tr className="bg-bg/60">
+                            <th className="px-3 py-2 border-b border-r border-border text-xs font-medium text-muted sticky left-0 z-10 bg-bg min-w-[104px]">
+                              Color / Size
+                            </th>
+                            {sizes.map((size) => (
+                              <th
+                                key={size}
+                                className="px-3 py-2 border-b border-border text-xs font-medium text-muted text-center min-w-[80px]"
+                              >
+                                {size}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {colors.map((color, idx) => (
+                            <tr
+                              key={color}
+                              className={cn(
+                                idx !== colors.length - 1 && "border-b border-border"
+                              )}
+                            >
+                              <td className="px-3 py-2.5 text-[13px] font-medium text-text border-r border-border sticky left-0 bg-surface z-10">
+                                {color}
+                              </td>
+                              {sizes.map((size) => {
+                                const variantsInCell = visibleVariants.filter(
+                                  (v) =>
+                                    (v.color || "N/A").trim() === color &&
+                                    (v.size || "N/A").trim() === size
+                                )
+                                if (variantsInCell.length === 0) {
+                                  return (
+                                    <td
+                                      key={size}
+                                      className="px-2 py-2.5 text-center text-muted/50 text-xs align-middle border-l border-border/50"
+                                    >
+                                      —
+                                    </td>
+                                  )
+                                }
+
                                 return (
                                   <td
                                     key={size}
-                                    className="px-2 py-2.5 text-center text-muted/50 text-xs align-middle border-l border-border/50"
+                                    className="p-1.5 align-top border-l border-border/50"
                                   >
-                                    —
-                                  </td>
-                                )
-                              }
-
-                              return (
-                                <td
-                                  key={size}
-                                  className="p-1.5 align-top border-l border-border/50"
-                                >
-                                  <div className="flex flex-col gap-1.5">
-                                    {variantsInCell.map((variant) => {
-                                      const stock = d.stocks[variant.id] ?? 0
-                                      const low = stock <= 5
-                                      if (isArchived) {
+                                    <div className="flex flex-col gap-1.5">
+                                      {variantsInCell.map((variant) => {
+                                        const stock = d.stocks[variant.id] ?? 0
+                                        const low = stock <= 5
+                                        if (isArchived) {
+                                          return (
+                                            <div
+                                              key={variant.id}
+                                              className="flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center"
+                                            >
+                                              <span
+                                                className={cn(
+                                                  "font-mono text-[13px] font-medium leading-4 tabular-nums",
+                                                  low ? "text-error" : "text-text"
+                                                )}
+                                              >
+                                                {stock.toLocaleString()}
+                                              </span>
+                                              <span
+                                                className="font-mono text-[11px] leading-4 text-muted truncate max-w-[72px]"
+                                                title={variant.sku}
+                                              >
+                                                {variant.sku || "No SKU"}
+                                              </span>
+                                            </div>
+                                          )
+                                        }
                                         return (
-                                          <div
+                                          <button
                                             key={variant.id}
-                                            className="flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center"
+                                            type="button"
+                                            title={`Edit ${variant.sku || "variant"}`}
+                                            onClick={() => {
+                                              setVariantErrors({})
+                                              setEditVariantForm({
+                                                id: variant.id,
+                                                productId: p.id,
+                                                size: variant.size ?? "",
+                                                color: variant.color ?? "",
+                                                sku: variant.sku ?? "",
+                                              })
+                                            }}
+                                            className="group relative flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                                           >
                                             <span
                                               className={cn(
@@ -487,52 +596,19 @@ export default function Products() {
                                             >
                                               {variant.sku || "No SKU"}
                                             </span>
-                                          </div>
+                                          </button>
                                         )
-                                      }
-                                      return (
-                                        <button
-                                          key={variant.id}
-                                          type="button"
-                                          title={`Edit ${variant.sku || "variant"}`}
-                                          onClick={() => {
-                                            setVariantErrors({})
-                                            setEditVariantForm({
-                                              id: variant.id,
-                                              productId: p.id,
-                                              size: variant.size ?? "",
-                                              color: variant.color ?? "",
-                                              sku: variant.sku ?? "",
-                                            })
-                                          }}
-                                          className="group relative flex flex-col items-center justify-center rounded-md border border-transparent bg-bg/60 px-2 py-1.5 text-center transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                        >
-                                          <span
-                                            className={cn(
-                                              "font-mono text-[13px] font-medium leading-4 tabular-nums",
-                                              low ? "text-error" : "text-text"
-                                            )}
-                                          >
-                                            {stock.toLocaleString()}
-                                          </span>
-                                          <span
-                                            className="font-mono text-[11px] leading-4 text-muted truncate max-w-[72px]"
-                                            title={variant.sku}
-                                          >
-                                            {variant.sku || "No SKU"}
-                                          </span>
-                                        </button>
-                                      )
-                                    })}
-                                  </div>
-                                </td>
-                              )
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                                      })}
+                                    </div>
+                                  </td>
+                                )
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
 
                 {!isArchived && (
