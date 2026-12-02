@@ -141,7 +141,7 @@ function SidebarContent({ onClose }: { onClose: () => void }) {
 
       {/* Footer */}
       <div className="px-7 py-4 text-[#FFFDF9]/45 font-mono text-xs border-t border-white/10 select-none">
-        Version 0.3.1
+        Version 0.3.2
       </div>
     </>
   )

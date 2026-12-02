@@ -129,7 +129,7 @@ describe("Products page", () => {
     expect(screen.queryByText(/\bunits?\b/i)).not.toBeInTheDocument();
   });
 
-  it("uses 1 column on phones, 2 columns on tablets/iPads, and 3 columns on desktop (1280px+)", async () => {
+  it("uses 2 independent columns on phones and tablets, and 3 columns on desktop (1280px+)", async () => {
     await createProduct({ name: "Alpha Jacket" });
     await createProduct({ name: "Beta Shirt" });
     await createProduct({ name: "Gamma Pants" });
@@ -137,8 +137,9 @@ describe("Products page", () => {
     mockMatchMedia(390);
     const { container: phone, unmount: unmountPhone } = render(<Products />);
     await screen.findByText("Alpha Jacket");
-    expect(phone.querySelector(".grid-cols-2")).toBeNull();
-    expect(phone.querySelector(".grid-cols-3")).toBeNull();
+    expect(phone.querySelector(".grid-cols-2")).not.toBeNull();
+    // Each column is its own flex stack so expanding one card never stretches the opposite column
+    expect(phone.querySelectorAll(".grid-cols-2 > .flex-col")).toHaveLength(2);
     unmountPhone();
 
     mockMatchMedia(768);
@@ -147,16 +148,11 @@ describe("Products page", () => {
     expect(ipadPortrait.querySelector(".grid-cols-2")).not.toBeNull();
     unmountPortrait();
 
-    mockMatchMedia(1024);
-    const { container: ipadLandscape, unmount: unmountLandscape } = render(<Products />);
-    await screen.findByText("Alpha Jacket");
-    expect(ipadLandscape.querySelector(".grid-cols-2")).not.toBeNull();
-    unmountLandscape();
-
     mockMatchMedia(1280);
     const { container: desktop } = render(<Products />);
     await screen.findByText("Alpha Jacket");
     expect(desktop.querySelector(".grid-cols-3")).not.toBeNull();
+    expect(desktop.querySelectorAll(".grid-cols-3 > .flex-col")).toHaveLength(3);
   });
 
   it("phases out a product into the Phased out view and restores it back to active", async () => {

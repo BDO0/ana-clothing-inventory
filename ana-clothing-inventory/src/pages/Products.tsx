@@ -30,11 +30,10 @@ import { cn } from "@/lib/utils"
 
 function getColumnCount(): number {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return 1
+    return 2
   }
   if (window.matchMedia("(min-width: 1280px)").matches) return 3
-  if (window.matchMedia("(min-width: 640px)").matches) return 2
-  return 1
+  return 2
 }
 
 function useColumnCount() {
@@ -42,30 +41,20 @@ function useColumnCount() {
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
-    const mdMedia = window.matchMedia("(min-width: 640px)")
     const xlMedia = window.matchMedia("(min-width: 1280px)")
     const update = () => setColumnCount(getColumnCount())
 
-    const attach = (media: MediaQueryList) => {
-      if (media.addEventListener) {
-        media.addEventListener("change", update)
-        return () => media.removeEventListener("change", update)
-      }
-      // Safari < 14 only implements the deprecated add/removeListener pair.
-      const legacy = media as MediaQueryList & {
-        addListener?: (cb: () => void) => void
-        removeListener?: (cb: () => void) => void
-      }
-      legacy.addListener?.(update)
-      return () => legacy.removeListener?.(update)
+    if (xlMedia.addEventListener) {
+      xlMedia.addEventListener("change", update)
+      return () => xlMedia.removeEventListener("change", update)
     }
-
-    const detachMd = attach(mdMedia)
-    const detachXl = attach(xlMedia)
-    return () => {
-      detachMd()
-      detachXl()
+    // Safari < 14 only implements the deprecated add/removeListener pair.
+    const legacy = xlMedia as MediaQueryList & {
+      addListener?: (cb: () => void) => void
+      removeListener?: (cb: () => void) => void
     }
+    legacy.addListener?.(update)
+    return () => legacy.removeListener?.(update)
   }, [])
 
   return columnCount
@@ -315,9 +304,9 @@ export default function Products() {
           </div>
           <Skeleton className="h-9 w-32 rounded-md" />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
+        <div className="grid grid-cols-2 xl:grid-cols-3 gap-1.5 sm:gap-2.5 items-start -mx-2 sm:mx-0">
           {[1, 2, 3, 4, 5, 6].map((i) => (
-            <Skeleton key={i} className="h-11 rounded-xl" />
+            <Skeleton key={i} className="h-10 rounded-xl" />
           ))}
         </div>
       </div>
@@ -337,34 +326,34 @@ export default function Products() {
 
     return (
       <SurfaceCard key={p.id} className={cn("overflow-hidden", isArchived && "opacity-85")}>
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+        <div className="flex items-center justify-between gap-1 sm:gap-2 px-2 py-1.5 sm:px-2.5">
           <button
             type="button"
             onClick={() => toggleExpand(p.id)}
             aria-expanded={isExpanded}
-            className="flex flex-1 items-center gap-2 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex flex-1 items-center gap-1 sm:gap-2 min-w-0 py-0.5 sm:py-1 px-0.5 sm:px-1 -mx-0.5 sm:-mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <span className="text-muted shrink-0">
               {isExpanded ? (
-                <CaretDown size={14} weight="regular" className="shrink-0" />
+                <CaretDown size={13} weight="regular" className="shrink-0" />
               ) : (
-                <CaretRight size={14} weight="regular" className="shrink-0" />
+                <CaretRight size={13} weight="regular" className="shrink-0" />
               )}
             </span>
 
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="text-[13px] font-medium leading-snug text-text break-words">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+              <span className="text-[11px] sm:text-[13px] font-medium leading-tight sm:leading-snug text-text break-words">
                 {p.name}
               </span>
               {isArchived && (
-                <span className="inline-flex items-center rounded border border-border bg-bg px-1.5 py-0.5 text-[10px] font-medium text-muted shrink-0">
+                <span className="inline-flex items-center rounded border border-border bg-bg px-1 py-0.5 text-[9px] sm:text-[10px] font-medium text-muted shrink-0">
                   Phased out
                 </span>
               )}
             </div>
           </button>
 
-          <div className="flex items-center gap-0.5 pl-1.5 border-l border-border shrink-0">
+          <div className="flex items-center gap-0.5 pl-1 sm:pl-1.5 border-l border-border shrink-0">
             {isArchived ? (
               <Button
                 type="button"
@@ -372,10 +361,10 @@ export default function Products() {
                 size="sm"
                 aria-label={`Restore ${p.name}`}
                 title="Restore product"
-                className="h-7 px-2 text-xs text-muted hover:text-text gap-1"
+                className="h-6 sm:h-7 px-1.5 sm:px-2 text-xs text-muted hover:text-text gap-1"
                 onClick={() => void handleRestoreProduct(p.id)}
               >
-                <ArrowCounterClockwise size={16} weight="regular" className="shrink-0" />
+                <ArrowCounterClockwise size={15} weight="regular" className="shrink-0" />
                 <span className="hidden sm:inline">Restore</span>
               </Button>
             ) : (
@@ -386,10 +375,10 @@ export default function Products() {
                   size="sm"
                   aria-label={`Edit ${p.name}`}
                   title="Edit product"
-                  className="h-7 w-7 p-0 text-muted hover:text-text"
+                  className="h-6 w-6 sm:h-7 sm:w-7 p-0 text-muted hover:text-text"
                   onClick={() => setEditProductForm({ id: p.id, name: p.name })}
                 >
-                  <PencilSimple size={16} weight="regular" className="shrink-0" />
+                  <PencilSimple size={14} weight="regular" className="shrink-0" />
                 </Button>
                 <Button
                   type="button"
@@ -397,12 +386,12 @@ export default function Products() {
                   size="sm"
                   aria-label={`Phase out ${p.name}`}
                   title="Phase out product"
-                  className="h-7 w-7 p-0 text-muted hover:text-error"
+                  className="h-6 w-6 sm:h-7 sm:w-7 p-0 text-muted hover:text-error"
                   onClick={() =>
                     setArchiveTarget({ id: p.id, name: p.name, totalUnits: d?.total ?? 0 })
                   }
                 >
-                  <Archive size={16} weight="regular" className="shrink-0" />
+                  <Archive size={14} weight="regular" className="shrink-0" />
                 </Button>
               </>
             )}
@@ -420,7 +409,7 @@ export default function Products() {
             ).sort((a, b) => a.localeCompare(b))
 
             return (
-              <div className="border-t border-border bg-bg/45 p-4 space-y-3">
+              <div className="border-t border-border bg-bg/45 p-2 sm:p-3 space-y-2.5 sm:space-y-3">
                 {visibleVariants.length === 0 ? (
                   <p className="text-[13px] text-muted m-0">No variants yet</p>
                 ) : (
@@ -636,27 +625,22 @@ export default function Products() {
         </SurfaceCard>
       )}
 
-      {displayedProducts.length > 0 &&
-        (columnCount > 1 ? (
-          <div
-            className={cn(
-              "grid gap-2.5 items-start",
-              columnCount === 3 ? "grid-cols-3" : "grid-cols-2"
-            )}
-          >
-            {Array.from({ length: columnCount }, (_, col) => (
-              <div key={col} className="flex flex-col gap-2 min-w-0">
-                {displayedProducts
-                  .filter((_, i) => i % columnCount === col)
-                  .map(renderProductCard)}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {displayedProducts.map(renderProductCard)}
-          </div>
-        ))}
+      {displayedProducts.length > 0 && (
+        <div
+          className={cn(
+            "grid gap-1.5 sm:gap-2.5 items-start -mx-2 sm:mx-0",
+            columnCount === 3 ? "grid-cols-3" : "grid-cols-2"
+          )}
+        >
+          {Array.from({ length: columnCount }, (_, col) => (
+            <div key={col} className="flex flex-col gap-1.5 sm:gap-2 min-w-0">
+              {displayedProducts
+                .filter((_, i) => i % columnCount === col)
+                .map(renderProductCard)}
+            </div>
+          ))}
+        </div>
+      )}
 
       <Modal
         open={showProductModal}
