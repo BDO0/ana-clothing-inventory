@@ -1,6 +1,6 @@
 // Integration tests — Sync Engine with MSW-mocked Supabase
 // Exercises the FULL pipeline: appendEvent → processQueue → SupabaseClient.postEvent() → MSW-mocked fetch
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { appendEvent, db } from "../../src/db/database";
 import { getPendingItems, getFailedItems, getQueueStats } from "../../src/sync/sync-queue";
 import { SyncEngine } from "../../src/sync/sync-engine";
@@ -13,6 +13,14 @@ import {
   getStoredEvents,
 } from "../mocks/supabaseHandlers";
 import { resetDatabase, createStockInEvent, createSaleEvent } from "../utils/testHelpers";
+
+// Outbound pushes are gated by an authenticated session (RLS rejects anon writes).
+vi.mock("../../src/auth/auth-service", () => ({
+  getAuthToken: () => "test-access-token",
+  isAuthEnabled: () => true,
+  getCurrentUserId: () => "test-user-id",
+  supabase: null,
+}));
 
 describe("Sync Engine — Full HTTP Pipeline", () => {
   const variantId = "variant-sync-test";

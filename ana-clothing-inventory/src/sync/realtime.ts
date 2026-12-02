@@ -17,6 +17,7 @@
 
 import { supabase } from "../auth/auth-service";
 import { syncEngine } from "./sync-engine";
+import { getPullSince } from "./sync-watermark";
 import { logger } from "../lib/logger";
 
 type RealtimeChannel = ReturnType<NonNullable<typeof supabase>["channel"]>;
@@ -29,6 +30,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryAttempt = 0;
 let connecting = false;
 let active = false;
+let oldestPendingEventMs: number | null = null;
 
 const MAX_RETRY_DELAY_MS = 30_000;
 
@@ -36,12 +38,38 @@ const MAX_RETRY_DELAY_MS = 30_000;
  * Debounced handler for remote changes.
  * Multiple rapid changes (e.g. product + variant + event) collapse into
  * one pull instead of three, preventing redundant network requests.
+ *
+ * If a remote inventory_events row arrives with a `created_at` older than our
+ * incremental watermark window (e.g. another device came back online and
+ * flushed delayed or backdated sales), switch the pull to full so this device
+ * does not miss those rows until reload.
  */
-function handleRemoteChange(): void {
+function handleRemoteChange(payload?: { new?: Record<string, unknown> }): void {
+  const rawCreatedAt = payload?.new?.created_at;
+  if (typeof rawCreatedAt === "string") {
+    const ms = Date.parse(rawCreatedAt);
+    if (Number.isFinite(ms)) {
+      oldestPendingEventMs =
+        oldestPendingEventMs === null ? ms : Math.min(oldestPendingEventMs, ms);
+    }
+  }
+
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
-    logger.log("[Realtime] Remote change detected — pulling latest data");
-    syncEngine.pullFromCloud().catch((err) => {
+    const oldest = oldestPendingEventMs;
+    oldestPendingEventMs = null;
+
+    void (async () => {
+      if (oldest !== null) {
+        const since = await getPullSince();
+        if (since !== undefined && oldest < since) {
+          logger.log("[Realtime] Delayed/backdated event detected — triggering full pull");
+          syncEngine.markNeedsFullPull();
+        }
+      }
+      logger.log("[Realtime] Remote change detected — pulling latest data");
+      await syncEngine.pullFromCloud();
+    })().catch((err) => {
       logger.warn("[Realtime] Pull failed:", err);
     });
   }, 250);

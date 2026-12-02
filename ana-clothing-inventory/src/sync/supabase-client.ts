@@ -62,12 +62,12 @@ export class SupabaseClient {
     return `${this.config.supabaseUrl}/rest/v1/${table}`;
   }
 
-  private headers(): Record<string, string> {
+  private headers(prefer = "return=minimal"): Record<string, string> {
     const token = getAuthToken();
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       apikey: this.config.supabaseKey!,
-      Prefer: "return=minimal",
+      Prefer: prefer,
     };
     // Only send Authorization when we actually hold a session.
     // `Bearer ` (empty) is rejected by PostgREST and hid the real cause
@@ -76,14 +76,24 @@ export class SupabaseClient {
     return headers;
   }
 
+  private formatErrorText(statusText: string, bodyText: string): string {
+    const cleanStatus = statusText.trim();
+    const cleanBody = bodyText.trim();
+    if (cleanStatus && cleanBody) return `${cleanStatus} | ${cleanBody}`;
+    return cleanBody || cleanStatus || "Request failed";
+  }
+
   /**
    * POST a single event to Supabase.
+   * Uses `on_conflict=id` + `ignore-duplicates` so retrying an event that
+   * already landed in the cloud (e.g. after a timeout) succeeds idempotently
+   * instead of failing with a 409/23505 duplicate-key error.
    */
   async postEvent(event: InventoryEventDTO): Promise<SupabaseResponse> {
     try {
-      const response = await fetch(this.getEndpoint(), {
+      const response = await fetch(`${this.getEndpoint()}?on_conflict=id`, {
         method: "POST",
-        headers: this.headers(),
+        headers: this.headers("return=minimal,resolution=ignore-duplicates"),
         body: JSON.stringify(event),
       });
 
@@ -93,7 +103,7 @@ export class SupabaseClient {
           ok: false,
           errorType: classifyError(response.status, response.statusText),
           status: response.status,
-          statusText: `${response.statusText} | ${bodyText}`,
+          statusText: this.formatErrorText(response.statusText, bodyText),
         };
       }
 
@@ -109,17 +119,23 @@ export class SupabaseClient {
   }
 
   /**
-   * POST a single product to Supabase.
+   * POST a single product to Supabase (idempotent on `id`).
    */
   async postProduct(product: import("./dto").ProductDTO): Promise<SupabaseResponse> {
     try {
-      const response = await fetch(this.getTableEndpoint("products"), {
+      const response = await fetch(`${this.getTableEndpoint("products")}?on_conflict=id`, {
         method: "POST",
-        headers: this.headers(),
+        headers: this.headers("return=minimal,resolution=ignore-duplicates"),
         body: JSON.stringify(product),
       });
       if (!response.ok) {
-        return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: response.statusText };
+        const bodyText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          errorType: classifyError(response.status, response.statusText),
+          status: response.status,
+          statusText: this.formatErrorText(response.statusText, bodyText),
+        };
       }
       return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
     } catch (err) {
@@ -128,18 +144,24 @@ export class SupabaseClient {
   }
 
   /**
-   * POST a single variant to Supabase.
+   * POST a single variant to Supabase (idempotent on `id`; duplicate SKUs on a
+   * different variant id still surface a 409/23505 conflict).
    */
   async postVariant(variant: import("./dto").VariantDTO): Promise<SupabaseResponse> {
     try {
-      const response = await fetch(this.getTableEndpoint("variants"), {
+      const response = await fetch(`${this.getTableEndpoint("variants")}?on_conflict=id`, {
         method: "POST",
-        headers: this.headers(),
+        headers: this.headers("return=minimal,resolution=ignore-duplicates"),
         body: JSON.stringify(variant),
       });
       if (!response.ok) {
         const bodyText = await response.text().catch(() => "");
-        return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: `${response.statusText} | ${bodyText}` };
+        return {
+          ok: false,
+          errorType: classifyError(response.status, response.statusText),
+          status: response.status,
+          statusText: this.formatErrorText(response.statusText, bodyText),
+        };
       }
       return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
     } catch (err) {
@@ -158,7 +180,15 @@ export class SupabaseClient {
         headers: this.headers(),
         body: JSON.stringify(product),
       });
-      if (!response.ok) return { ok: false, errorType: classifyError(response.status, response.statusText), status: response.status, statusText: response.statusText };
+      if (!response.ok) {
+        const bodyText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          errorType: classifyError(response.status, response.statusText),
+          status: response.status,
+          statusText: this.formatErrorText(response.statusText, bodyText),
+        };
+      }
       return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };
     } catch (err) {
       return { ok: false, errorType: "NETWORK", status: 0, statusText: err instanceof Error ? err.message : "Unknown network error" };
@@ -186,7 +216,7 @@ export class SupabaseClient {
           ok: false,
           errorType: classifyError(response.status, response.statusText),
           status: response.status,
-          statusText: `${response.statusText}${bodyText ? ` | ${bodyText}` : ""}`,
+          statusText: this.formatErrorText(response.statusText, bodyText),
         };
       }
       return { ok: true, errorType: "NETWORK", status: 200, statusText: "OK" };

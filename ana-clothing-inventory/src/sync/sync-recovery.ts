@@ -49,6 +49,116 @@ export async function requeueOrphanedEvents(): Promise<number> {
 }
 
 /**
+ * Re-queue local products and variants marked `synced: false` that have no
+ * active (PENDING or FAILED) creation row in `sync_queue`.
+ *
+ * Without this, an unsynced product/variant that lost its queue row stayed
+ * local-only forever and caused every subsequent sale/event on that variant
+ * to fail in Supabase with a 23503 foreign-key violation.
+ */
+export async function requeueOrphanedCatalog(): Promise<number> {
+  if (!isSupabaseConfigured()) return 0;
+
+  const [unsyncedProducts, unsyncedVariants] = await Promise.all([
+    db.products.filter((p) => p.synced === false).toArray(),
+    db.variants.filter((v) => v.synced === false).toArray(),
+  ]);
+
+  if (unsyncedProducts.length === 0 && unsyncedVariants.length === 0) return 0;
+
+  const activeQueue = await db.sync_queue
+    .where("status")
+    .anyOf("PENDING", "FAILED")
+    .toArray();
+
+  const queuedProductIds = new Set(
+    activeQueue
+      .filter((item) => item.type === "PRODUCT")
+      .map((item) => (item.payload as { id?: string } | undefined)?.id)
+      .filter((id): id is string => typeof id === "string")
+  );
+
+  const queuedVariantIds = new Set(
+    activeQueue
+      .filter((item) => item.type === "VARIANT")
+      .map((item) => (item.payload as { id?: string } | undefined)?.id)
+      .filter((id): id is string => typeof id === "string")
+  );
+
+  const now = Date.now();
+  const toQueue: Array<{
+    type: "PRODUCT" | "VARIANT";
+    payload: unknown;
+    status: "PENDING";
+    retries: number;
+    created_at: number;
+  }> = [];
+
+  for (const product of unsyncedProducts) {
+    if (!queuedProductIds.has(product.id)) {
+      toQueue.push({
+        type: "PRODUCT",
+        payload: product,
+        status: "PENDING",
+        retries: 0,
+        created_at: now,
+      });
+    }
+  }
+
+  for (const variant of unsyncedVariants) {
+    if (!queuedVariantIds.has(variant.id)) {
+      toQueue.push({
+        type: "VARIANT",
+        payload: variant,
+        status: "PENDING",
+        retries: 0,
+        created_at: now,
+      });
+    }
+  }
+
+  if (toQueue.length === 0) return 0;
+
+  await db.sync_queue.bulkAdd(toQueue);
+  console.log(`[Recovery] Re-queued ${toQueue.length} local catalog item(s) missing from the queue`);
+  return toQueue.length;
+}
+
+/**
+ * Re-queue any orphaned local products, variants, and events.
+ */
+export async function requeueOrphanedRecords(): Promise<number> {
+  const catalogCount = await requeueOrphanedCatalog();
+  const eventCount = await requeueOrphanedEvents();
+  return catalogCount + eventCount;
+}
+
+/**
+ * Re-queue FAILED items whose failure can now be self-healed by SyncEngine
+ * (23503 foreign-key violations or 23505 duplicate-key retries).
+ * Called once on app startup so devices stuck from an older build recover
+ * automatically on reload without manual intervention.
+ */
+export async function requeueRecoverableFailedItems(): Promise<number> {
+  const failed = await getFailedItems();
+  let count = 0;
+  for (const item of failed) {
+    const msg = item.error_msg ?? "";
+    const isFk = msg.includes("23503");
+    const isDupPkey = msg.includes("23505") && !msg.toLowerCase().includes("sku");
+    if ((isFk || isDupPkey) && item.id !== undefined) {
+      await resetFailedItem(item.id);
+      count++;
+    }
+  }
+  if (count > 0) {
+    console.log(`[Recovery] Re-queued ${count} recoverable FAILED item(s) for self-healing`);
+  }
+  return count;
+}
+
+/**
  * Force-retry every FAILED queue item right now.
  *
  * This is the user-facing "Retry" action: unlike retryFailedEvents(), the

@@ -1,10 +1,31 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Menu, LogOut, RefreshCw } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { getSyncMetrics } from "../../sync/sync-monitor"
-import { retryAllFailedItems, requeueOrphanedEvents } from "../../sync/sync-recovery"
+import { retryAllFailedItems, requeueOrphanedRecords } from "../../sync/sync-recovery"
 import { syncEngine } from "../../sync/sync-engine"
 import { supabase, isAuthEnabled } from "../../auth/auth-service"
+
+function formatSyncError(raw: string): string {
+  const cleaned = raw.replace(/^\s*\|\s*/, "").trim()
+  const jsonStart = cleaned.indexOf("{")
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(jsonStart)) as {
+        code?: string
+        details?: string
+        message?: string
+      }
+      const summary = parsed.details || parsed.message
+      if (summary) {
+        return parsed.code ? `Error ${parsed.code}: ${summary}` : summary
+      }
+    } catch {
+      // Fall through to cleaned raw string
+    }
+  }
+  return cleaned
+}
 
 type SyncState = "synced" | "syncing" | "offline" | "unconfigured" | "error" | "unknown"
 
@@ -34,61 +55,70 @@ const syncLabels: Record<SyncState, string> = {
   unknown: "Checking",
 }
 
+async function readSyncStatus(): Promise<{ syncState: SyncState; errorMsg: string }> {
+  try {
+    const metrics = await getSyncMetrics()
+
+    // Also check if there's an actual error we can display
+    const { db } = await import("../../db/database")
+    const stuck = await db.sync_queue.where("status").anyOf("PENDING", "FAILED").toArray()
+    const retried = stuck.filter((i) => (i.retries ?? 0) > 0)
+
+    if (!metrics.isOnline) {
+      return { syncState: "offline", errorMsg: "" }
+    } else if (!metrics.isConfigured) {
+      return { syncState: "unconfigured", errorMsg: "" }
+    } else if (retried.length > 0) {
+      const msg = retried[0].error_msg || `Failing to sync ${retried[0].type}`
+      return { syncState: "error", errorMsg: msg }
+    } else if (metrics.lastPullError) {
+      return { syncState: "error", errorMsg: `Pull failed: ${metrics.lastPullError}` }
+    } else if (metrics.retryQueueSize > 0) {
+      return { syncState: "syncing", errorMsg: "" }
+    } else {
+      return { syncState: "synced", errorMsg: "" }
+    }
+  } catch {
+    return { syncState: "unknown", errorMsg: "" }
+  }
+}
+
 export default function Topbar({ title, onMenuClick }: TopbarProps) {
   const [syncState, setSyncState] = useState<SyncState>("unknown")
   const [errorMsg, setErrorMsg] = useState<string>("")
   const [retrying, setRetrying] = useState(false)
 
-  useEffect(() => {
-    async function check() {
-      try {
-        const metrics = await getSyncMetrics()
-
-        // Also check if there's an actual error we can display
-        const { db } = await import("../../db/database")
-        const stuck = await db.sync_queue.where("status").anyOf("PENDING", "FAILED").toArray()
-        const retried = stuck.filter((i) => (i.retries ?? 0) > 0)
-
-        if (!metrics.isOnline) {
-          setSyncState("offline")
-          setErrorMsg("")
-        } else if (!metrics.isConfigured) {
-          setSyncState("unconfigured")
-          setErrorMsg("")
-        } else if (retried.length > 0) {
-          setSyncState("error")
-          const msg = retried[0].error_msg || `Failing to sync ${retried[0].type}`
-          setErrorMsg(msg)
-        } else if (metrics.lastPullError) {
-          setSyncState("error")
-          setErrorMsg(`Pull failed: ${metrics.lastPullError}`)
-        } else if (metrics.retryQueueSize > 0) {
-          setSyncState("syncing")
-          setErrorMsg("")
-        } else {
-          setSyncState("synced")
-          setErrorMsg("")
-        }
-      } catch {
-        setSyncState("unknown")
-        setErrorMsg("")
-      }
-    }
-    check()
-    const interval = setInterval(check, 5000)
-    return () => clearInterval(interval)
+  const applyStatus = useCallback((next: { syncState: SyncState; errorMsg: string }) => {
+    setSyncState(next.syncState)
+    setErrorMsg(next.errorMsg)
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const refresh = () => {
+      void readSyncStatus().then((next) => {
+        if (!cancelled) applyStatus(next)
+      })
+    }
+    refresh()
+    const interval = setInterval(refresh, 5000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [applyStatus])
 
   async function handleRetry() {
     if (retrying) return
     setRetrying(true)
     try {
       await retryAllFailedItems()
-      await requeueOrphanedEvents()
+      await requeueOrphanedRecords()
       await syncEngine.triggerImmediateSync()
     } catch {
       // The status bar keeps showing the failure; nothing useful to add here.
     } finally {
+      applyStatus(await readSyncStatus())
       setRetrying(false)
     }
   }
@@ -127,7 +157,7 @@ export default function Topbar({ title, onMenuClick }: TopbarProps) {
           <div className="flex items-center gap-2 text-xs text-error pl-2.5 pr-1.5 py-1 rounded-lg border border-error/20 bg-error/[0.06] max-w-[360px]">
             <span className="w-1.5 h-1.5 rounded-full inline-block shrink-0 bg-error" />
             <span className="truncate" title={errorMsg}>
-              {errorMsg}
+              {formatSyncError(errorMsg)}
             </span>
             <button
               type="button"

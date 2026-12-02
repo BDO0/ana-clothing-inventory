@@ -97,6 +97,20 @@ const baseSuccessHandlers = [
     return HttpResponse.json(storedEvents, { status: 200 });
   }),
 
+  // POST /products — upsert-like insert
+  http.post("*/products", async ({ request }) => {
+    const body = await request.json();
+    storedProducts.push(body);
+    return HttpResponse.json({ success: true }, { status: 201 });
+  }),
+
+  // POST /variants — upsert-like insert
+  http.post("*/variants", async ({ request }) => {
+    const body = await request.json();
+    storedVariants.push(body);
+    return HttpResponse.json({ success: true }, { status: 201 });
+  }),
+
   // GET /products — list products (used by pullFromCloud)
   http.get("*/products", () => {
     return HttpResponse.json(storedProducts, { status: 200 });

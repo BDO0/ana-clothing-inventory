@@ -25,7 +25,7 @@ import {
   type VariantDTO,
   type InventoryEventDTO,
 } from "./dto";
-import type { VariantPatch } from "../db/models";
+import type { SyncQueueItem, VariantPatch } from "../db/models";
 import {
   SupabaseClient,
   type SupabaseResponse,
@@ -68,6 +68,50 @@ export interface PullResult {
  */
 function backoffMs(retries: number): number {
   return Math.min(2 ** retries * 1000, 5 * 60 * 1000);
+}
+
+/**
+ * Dependency tier for outbound sync ordering.
+ * Parents always push before children (PRODUCT -> VARIANT -> updates -> EVENT),
+ * even if a missing parent was re-queued after a child event was recorded.
+ */
+function queueItemPriority(type: SyncQueueItem["type"]): number {
+  switch (type) {
+    case "PRODUCT":
+      return 0;
+    case "VARIANT":
+      return 1;
+    case "PRODUCT_UPDATE":
+    case "VARIANT_UPDATE":
+    case "PRODUCT_DELETE":
+    case "VARIANT_DELETE":
+      return 2;
+    case "EVENT":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+function isForeignKeyError(response: SupabaseResponse): boolean {
+  return (
+    response.status === 409 &&
+    (response.statusText.includes('"23503"') || response.statusText.includes("23503"))
+  );
+}
+
+function isUserForeignKeyError(response: SupabaseResponse): boolean {
+  if (!isForeignKeyError(response)) return false;
+  const text = response.statusText.toLowerCase();
+  return text.includes("user_id") || text.includes('"users"');
+}
+
+function isDuplicateSkuError(response: SupabaseResponse): boolean {
+  return (
+    response.status === 409 &&
+    response.statusText.includes("23505") &&
+    response.statusText.toLowerCase().includes("sku")
+  );
 }
 
 export class SyncEngine {
@@ -152,6 +196,13 @@ export class SyncEngine {
       return;
     }
 
+    // Same auth rule as pullFromCloud(): RLS blocks unauthenticated POST/PATCH.
+    // Waiting for the session avoids burning retries during app boot on iOS/iPadOS.
+    if (isAuthEnabled() && !getAuthToken()) {
+      logger.log("[Sync] Push skipped — no authenticated session yet");
+      return;
+    }
+
     // Mutex: prevent concurrent runs which cause FK race conditions
     if (this._syncing) {
       logger.log("[Sync] Already syncing — skipping concurrent call");
@@ -198,8 +249,19 @@ export class SyncEngine {
       return;
     }
 
-    // Process strictly sequentially to preserve foreign key dependencies
-    // A Product must exist before its Variant, and a Variant before an Event.
+    // Process in strict dependency order (PRODUCT -> VARIANT -> updates -> EVENT),
+    // oldest first within each tier.
+    eligible.sort((a, b) => {
+      const pDiff = queueItemPriority(a.type) - queueItemPriority(b.type);
+      if (pDiff !== 0) return pDiff;
+      return a.created_at - b.created_at;
+    });
+
+    // Track parent IDs that failed during this pass so only their direct children
+    // wait — an error on one item never head-of-line blocks unrelated records.
+    const failedProductIds = new Set<string>();
+    const failedVariantIds = new Set<string>();
+
     for (const item of eligible) {
       let response: SupabaseResponse | null = null;
       let entityId = "";
@@ -212,6 +274,7 @@ export class SyncEngine {
       } else if (item.type === "PRODUCT_UPDATE") {
         const product = item.payload as import("../db/models").Product;
         if (!product) continue;
+        if (failedProductIds.has(product.id)) continue;
         entityId = product.id;
         response = await this.client.patchProduct(toProductDTO(product));
       } else if (item.type === "PRODUCT_DELETE" || item.type === "VARIANT_DELETE") {
@@ -226,13 +289,21 @@ export class SyncEngine {
       } else if (item.type === "VARIANT") {
         const variant = item.payload as import("../db/models").Variant;
         if (!variant) continue;
+        if (failedProductIds.has(variant.product_id)) {
+          failedVariantIds.add(variant.id);
+          continue;
+        }
         entityId = variant.id;
         response = await this.client.postVariant(toVariantDTO(variant));
+        if (!response.ok) {
+          response = await this._healAndRetryVariant(variant, response);
+        }
       } else if (item.type === "VARIANT_UPDATE") {
         // Partial patch: only the fields the user actually edited. Sending the
         // whole row reverted concurrent edits made on the other device.
         const patch = item.payload as VariantPatch;
         if (!patch?.id) continue;
+        if (failedVariantIds.has(patch.id)) continue;
         entityId = patch.id;
         response = await this.client.patchVariant(toVariantPatchDTO(patch));
       } else if (item.type === "EVENT") {
@@ -241,8 +312,12 @@ export class SyncEngine {
           console.warn(`[Sync] Invalid payload for queue item #${item.id}`);
           continue;
         }
+        if (failedVariantIds.has(event.variant_id)) continue;
         entityId = event.id;
         response = await this.client.postEvent(toDTO(event));
+        if (!response.ok) {
+          response = await this._healAndRetryEvent(event, response);
+        }
       }
 
       if (!response) {
@@ -258,10 +333,10 @@ export class SyncEngine {
         await markFailed(item.id!, response.errorType, response.statusText);
         failed++;
 
-        // Stop processing on validation errors to prevent cascading FK failures
-        if (response.errorType === "VALIDATION") {
-          logger.error("[Sync] Validation error — pausing sync queue");
-          break;
+        if (item.type === "PRODUCT" && entityId) {
+          failedProductIds.add(entityId);
+        } else if (item.type === "VARIANT" && entityId) {
+          failedVariantIds.add(entityId);
         }
       }
     }
@@ -275,6 +350,117 @@ export class SyncEngine {
         logger.warn("[Sync] Queue prune failed:", err)
       );
     }
+  }
+
+  /**
+   * Mark any PENDING/FAILED queue items for a parent entity that was just
+   * pushed during FK self-healing as SYNCED, so stale errors clear immediately.
+   */
+  private async _markEntityQueueItemsSynced(
+    type: "PRODUCT" | "VARIANT",
+    entityId: string
+  ): Promise<void> {
+    const { db } = await import("../db/database");
+    const matching = await db.sync_queue
+      .where("status")
+      .anyOf("PENDING", "FAILED")
+      .filter(
+        (q) =>
+          q.type === type &&
+          !!q.payload &&
+          typeof q.payload === "object" &&
+          (q.payload as { id?: unknown }).id === entityId
+      )
+      .toArray();
+    for (const q of matching) {
+      if (q.id !== undefined) {
+        await db.sync_queue.update(q.id, { status: "SYNCED" });
+      }
+    }
+  }
+
+  /**
+   * Self-heal a 23503 foreign-key violation when pushing a VARIANT whose
+   * parent product exists locally in IndexedDB but is missing in Supabase.
+   */
+  private async _healAndRetryVariant(
+    variant: import("../db/models").Variant,
+    initialResponse: SupabaseResponse
+  ): Promise<SupabaseResponse> {
+    if (!isForeignKeyError(initialResponse)) return initialResponse;
+
+    const { db } = await import("../db/database");
+    const localProduct = await db.products.get(variant.product_id);
+    if (!localProduct) return initialResponse;
+
+    logger.warn(
+      `[Sync] Variant ${variant.id} hit FK error (23503) — pushing missing parent product ${localProduct.id}`
+    );
+    const prodRes = await this.client.postProduct(toProductDTO(localProduct));
+    if (!prodRes.ok) return prodRes;
+
+    await db.products.update(localProduct.id, { synced: true });
+    await this._markEntityQueueItemsSynced("PRODUCT", localProduct.id);
+    return this.client.postVariant(toVariantDTO(variant));
+  }
+
+  /**
+   * Self-heal a 23503 foreign-key violation when pushing an EVENT:
+   * - If `variant_id` is missing in Supabase (e.g. parent product/variant was
+   *   orphaned locally or deleted remotely while this device still cached it),
+   *   push the local product + variant first and retry the event.
+   * - If `user_id` references a non-existent auth.users row, retry without the
+   *   optional audit column.
+   */
+  private async _healAndRetryEvent(
+    event: import("../db/models").InventoryEvent,
+    initialResponse: SupabaseResponse
+  ): Promise<SupabaseResponse> {
+    if (!isForeignKeyError(initialResponse)) return initialResponse;
+
+    if (isUserForeignKeyError(initialResponse) && event.user_id) {
+      logger.warn(
+        `[Sync] Event ${event.id} hit user_id FK error (23503) — retrying without user_id`
+      );
+      return this.client.postEvent(toDTO({ ...event, user_id: undefined }));
+    }
+
+    const { db } = await import("../db/database");
+    const localVariant = await db.variants.get(event.variant_id);
+    if (!localVariant) return initialResponse;
+
+    logger.warn(
+      `[Sync] Event ${event.id} hit FK error (23503) — pushing missing parent variant ${localVariant.id}`
+    );
+
+    const localProduct = await db.products.get(localVariant.product_id);
+    if (localProduct) {
+      const prodRes = await this.client.postProduct(toProductDTO(localProduct));
+      if (!prodRes.ok) return prodRes;
+      await db.products.update(localProduct.id, { synced: true });
+      await this._markEntityQueueItemsSynced("PRODUCT", localProduct.id);
+    }
+
+    let varRes = await this.client.postVariant(toVariantDTO(localVariant));
+    if (!varRes.ok && isDuplicateSkuError(varRes)) {
+      logger.warn(
+        `[Sync] Variant ${localVariant.id} SKU "${localVariant.sku}" collides in cloud — restoring without SKU so event ${event.id} can sync`
+      );
+      varRes = await this.client.postVariant({
+        ...toVariantDTO(localVariant),
+        sku: undefined,
+      });
+    }
+    if (!varRes.ok) return varRes;
+
+    await db.variants.update(localVariant.id, { synced: true });
+    await this._markEntityQueueItemsSynced("VARIANT", localVariant.id);
+
+    const retryRes = await this.client.postEvent(toDTO(event));
+    if (!retryRes.ok && isUserForeignKeyError(retryRes) && event.user_id) {
+      return this.client.postEvent(toDTO({ ...event, user_id: undefined }));
+    }
+    return retryRes;
   }
 
   /**
@@ -395,6 +581,14 @@ export class SyncEngine {
     } finally {
       this._pullInFlight = null;
     }
+  }
+
+  /**
+   * Force the next pull to ignore the incremental watermark (e.g. when
+   * Realtime notifies us of a delayed/backdated event older than our cursor).
+   */
+  markNeedsFullPull(): void {
+    this.needsFullPull = true;
   }
 
   /**
@@ -576,20 +770,21 @@ export class SyncEngine {
     if (this.running) return;
     this.running = true;
 
-    // 0. Self-heal first: a write that was saved but lost its queue row (crash
-    //    between the two IndexedDB writes) would never be pushed by anything
-    //    else, so it stayed local-only forever.
-    void import("./sync-recovery")
-      .then(({ requeueOrphanedEvents }) => requeueOrphanedEvents())
-      .catch(() => {/* best effort — retried on the next cycle anyway */});
-
-    // 1. Run on startup: hydrate empty DB first, then pull remote changes,
-    //    then push any locally-pending queue items.
-    this.hydrate().then(() => {
-      return this.pullFromCloud();
-    }).then(() => {
-      this.processQueue();
-    });
+    // 0. Self-heal first: recover any local products/variants/events that lost
+    //    their queue rows, and re-queue previously failed 23503/23505 items so
+    //    devices stuck on an older build heal automatically on reload.
+    // 1. Then hydrate empty DB, pull remote changes, and push the local queue.
+    import("./sync-recovery")
+      .then(async ({ requeueOrphanedRecords, requeueRecoverableFailedItems }) => {
+        await requeueOrphanedRecords();
+        await requeueRecoverableFailedItems();
+      })
+      .catch(() => {/* best effort — retried on the next cycle anyway */})
+      .then(() => this.hydrate())
+      .then(() => this.pullFromCloud())
+      .then(() => {
+        this.processQueue();
+      });
 
     // 2. Internet reconnect trigger — pull AND push when coming back online
     this.onlineHandler = () => {
