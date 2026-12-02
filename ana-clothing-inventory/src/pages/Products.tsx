@@ -28,33 +28,47 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-function useIsTwoColumn() {
-  const [isTwoColumn, setIsTwoColumn] = useState(() => {
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      return window.matchMedia("(min-width: 1280px)").matches
-    }
-    return false
-  })
+function getColumnCount(): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return 1
+  }
+  if (window.matchMedia("(min-width: 1280px)").matches) return 3
+  if (window.matchMedia("(min-width: 640px)").matches) return 2
+  return 1
+}
+
+function useColumnCount() {
+  const [columnCount, setColumnCount] = useState(getColumnCount)
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
-    const media = window.matchMedia("(min-width: 1280px)")
-    const update = () => setIsTwoColumn(media.matches)
+    const mdMedia = window.matchMedia("(min-width: 640px)")
+    const xlMedia = window.matchMedia("(min-width: 1280px)")
+    const update = () => setColumnCount(getColumnCount())
 
-    if (media.addEventListener) {
-      media.addEventListener("change", update)
-      return () => media.removeEventListener("change", update)
+    const attach = (media: MediaQueryList) => {
+      if (media.addEventListener) {
+        media.addEventListener("change", update)
+        return () => media.removeEventListener("change", update)
+      }
+      // Safari < 14 only implements the deprecated add/removeListener pair.
+      const legacy = media as MediaQueryList & {
+        addListener?: (cb: () => void) => void
+        removeListener?: (cb: () => void) => void
+      }
+      legacy.addListener?.(update)
+      return () => legacy.removeListener?.(update)
     }
-    // Safari < 14 only implements the deprecated add/removeListener pair.
-    const legacy = media as MediaQueryList & {
-      addListener?: (cb: () => void) => void
-      removeListener?: (cb: () => void) => void
+
+    const detachMd = attach(mdMedia)
+    const detachXl = attach(xlMedia)
+    return () => {
+      detachMd()
+      detachXl()
     }
-    legacy.addListener?.(update)
-    return () => legacy.removeListener?.(update)
   }, [])
 
-  return isTwoColumn
+  return columnCount
 }
 
 type ProductVariantData = { variants: Variant[]; stocks: Record<string, number>; total: number }
@@ -110,7 +124,7 @@ async function fetchVariantData(products: Product[]): Promise<Record<string, Pro
 }
 
 export default function Products() {
-  const isTwoColumn = useIsTwoColumn()
+  const columnCount = useColumnCount()
   const [products, setProducts] = useState<Product[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [vData, setVData] = useState<Record<string, ProductVariantData>>({})
@@ -293,17 +307,17 @@ export default function Products() {
 
   if (loading) {
     return (
-      <div className="space-y-8">
+      <div className="space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-2">
             <Skeleton className="h-8 w-36 rounded-lg" />
-            <Skeleton className="h-4 w-48 rounded-md" />
+            <Skeleton className="h-4 w-32 rounded-md" />
           </div>
           <Skeleton className="h-9 w-32 rounded-md" />
         </div>
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-          {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-16 rounded-xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <Skeleton key={i} className="h-11 rounded-xl" />
           ))}
         </div>
       </div>
@@ -315,75 +329,42 @@ export default function Products() {
   const viewingArchived = showArchived && archivedProducts.length > 0
   const displayedProducts = viewingArchived ? archivedProducts : activeProducts
 
-  const displayedEntries = displayedProducts
-    .map((p) => vData[p.id])
-    .filter((entry): entry is ProductVariantData => Boolean(entry))
-  const hasVariantSummary =
-    displayedProducts.length > 0 && displayedEntries.length === displayedProducts.length
-  const totalVariants = displayedEntries.reduce((sum, entry) => sum + entry.variants.length, 0)
-  const totalUnits = displayedEntries.reduce((sum, entry) => sum + entry.total, 0)
-
   function renderProductCard(p: Product) {
     const d = vData[p.id]
     const isExpanded = expanded.has(p.id)
     const visibleVariants = d ? d.variants : []
-    const isLowStock = d ? d.total <= 5 : false
     const isArchived = Boolean(p.archived_at)
 
     return (
-      <SurfaceCard key={p.id} className={cn("@container overflow-hidden", isArchived && "opacity-85")}>
-        <div className="flex items-center justify-between gap-2.5 px-3.5 py-3 @[500px]:px-4">
+      <SurfaceCard key={p.id} className={cn("overflow-hidden", isArchived && "opacity-85")}>
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
           <button
             type="button"
             onClick={() => toggleExpand(p.id)}
             aria-expanded={isExpanded}
-            className="flex flex-1 items-start @[500px]:items-center gap-2.5 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex flex-1 items-center gap-2 min-w-0 py-1 px-1 -mx-1 rounded-md text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-text/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <span className="text-muted shrink-0 mt-0.5 @[500px]:mt-0">
+            <span className="text-muted shrink-0">
               {isExpanded ? (
-                <CaretDown size={16} weight="regular" className="shrink-0" />
+                <CaretDown size={14} weight="regular" className="shrink-0" />
               ) : (
-                <CaretRight size={16} weight="regular" className="shrink-0" />
+                <CaretRight size={14} weight="regular" className="shrink-0" />
               )}
             </span>
 
-            <div className="flex flex-1 flex-col @[500px]:flex-row @[500px]:items-center @[500px]:justify-between gap-1 @[500px]:gap-4 min-w-0">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="text-sm font-medium leading-snug text-text break-words">
-                  {p.name}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-medium leading-snug text-text break-words">
+                {p.name}
+              </span>
+              {isArchived && (
+                <span className="inline-flex items-center rounded border border-border bg-bg px-1.5 py-0.5 text-[10px] font-medium text-muted shrink-0">
+                  Phased out
                 </span>
-                {isArchived && (
-                  <span className="inline-flex items-center rounded-md border border-border bg-bg px-1.5 py-0.5 text-[11px] font-medium text-muted shrink-0">
-                    Phased out
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 @[500px]:gap-4 shrink-0 font-mono text-xs tabular-nums">
-                <span className="text-muted">
-                  {d
-                    ? `${visibleVariants.length} ${visibleVariants.length === 1 ? "var" : "vars"}`
-                    : "—"}
-                </span>
-                <span className="text-border @[500px]:hidden" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1.5 @[500px]:min-w-[72px] @[500px]:justify-end font-medium",
-                    !d ? "text-muted" : isLowStock ? "text-error" : "text-text"
-                  )}
-                >
-                  {d && isLowStock && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-error shrink-0" aria-hidden="true" />
-                  )}
-                  {d ? `${d.total.toLocaleString()} ${d.total === 1 ? "unit" : "units"}` : "—"}
-                </span>
-              </div>
+              )}
             </div>
           </button>
 
-          <div className="flex items-center gap-1 pl-2 border-l border-border shrink-0">
+          <div className="flex items-center gap-0.5 pl-1.5 border-l border-border shrink-0">
             {isArchived ? (
               <Button
                 type="button"
@@ -391,10 +372,10 @@ export default function Products() {
                 size="sm"
                 aria-label={`Restore ${p.name}`}
                 title="Restore product"
-                className="h-8 px-2 text-xs text-muted hover:text-text gap-1.5"
+                className="h-7 px-2 text-xs text-muted hover:text-text gap-1"
                 onClick={() => void handleRestoreProduct(p.id)}
               >
-                <ArrowCounterClockwise size={18} weight="regular" className="shrink-0" />
+                <ArrowCounterClockwise size={16} weight="regular" className="shrink-0" />
                 <span className="hidden sm:inline">Restore</span>
               </Button>
             ) : (
@@ -405,10 +386,10 @@ export default function Products() {
                   size="sm"
                   aria-label={`Edit ${p.name}`}
                   title="Edit product"
-                  className="h-8 w-8 p-0 text-muted hover:text-text"
+                  className="h-7 w-7 p-0 text-muted hover:text-text"
                   onClick={() => setEditProductForm({ id: p.id, name: p.name })}
                 >
-                  <PencilSimple size={18} weight="regular" className="shrink-0" />
+                  <PencilSimple size={16} weight="regular" className="shrink-0" />
                 </Button>
                 <Button
                   type="button"
@@ -416,12 +397,12 @@ export default function Products() {
                   size="sm"
                   aria-label={`Phase out ${p.name}`}
                   title="Phase out product"
-                  className="h-8 w-8 p-0 text-muted hover:text-error"
+                  className="h-7 w-7 p-0 text-muted hover:text-error"
                   onClick={() =>
                     setArchiveTarget({ id: p.id, name: p.name, totalUnits: d?.total ?? 0 })
                   }
                 >
-                  <Archive size={18} weight="regular" className="shrink-0" />
+                  <Archive size={16} weight="regular" className="shrink-0" />
                 </Button>
               </>
             )}
@@ -589,36 +570,21 @@ export default function Products() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div className="space-y-1 min-w-0">
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-text m-0">
             {viewingArchived ? "Phased-out Products" : "Products"}
           </h1>
-          <p className="flex flex-wrap items-center gap-2 text-[13px] text-muted m-0">
-            <span>
-              {displayedProducts.length}{" "}
-              {viewingArchived
-                ? displayedProducts.length === 1
-                  ? "phased-out product"
-                  : "phased-out products"
-                : displayedProducts.length === 1
-                  ? "product"
-                  : "products"}
-            </span>
-            {hasVariantSummary && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-xs tabular-nums">
-                  {totalVariants.toLocaleString()}{" "}
-                  {totalVariants === 1 ? "variant" : "variants"}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-xs tabular-nums">
-                  {totalUnits.toLocaleString()} {totalUnits === 1 ? "unit" : "units"} on hand
-                </span>
-              </>
-            )}
+          <p className="text-[13px] text-muted m-0">
+            {displayedProducts.length}{" "}
+            {viewingArchived
+              ? displayedProducts.length === 1
+                ? "phased-out product"
+                : "phased-out products"
+              : displayedProducts.length === 1
+                ? "product"
+                : "products"}
           </p>
         </div>
 
@@ -671,17 +637,23 @@ export default function Products() {
       )}
 
       {displayedProducts.length > 0 &&
-        (isTwoColumn ? (
-          <div className="grid grid-cols-2 gap-4 items-start">
-            <div className="flex flex-col gap-4 min-w-0">
-              {displayedProducts.filter((_, i) => i % 2 === 0).map(renderProductCard)}
-            </div>
-            <div className="flex flex-col gap-4 min-w-0">
-              {displayedProducts.filter((_, i) => i % 2 !== 0).map(renderProductCard)}
-            </div>
+        (columnCount > 1 ? (
+          <div
+            className={cn(
+              "grid gap-2.5 items-start",
+              columnCount === 3 ? "grid-cols-3" : "grid-cols-2"
+            )}
+          >
+            {Array.from({ length: columnCount }, (_, col) => (
+              <div key={col} className="flex flex-col gap-2 min-w-0">
+                {displayedProducts
+                  .filter((_, i) => i % columnCount === col)
+                  .map(renderProductCard)}
+              </div>
+            ))}
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2">
             {displayedProducts.map(renderProductCard)}
           </div>
         ))}

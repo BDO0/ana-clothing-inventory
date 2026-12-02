@@ -115,7 +115,7 @@ describe("Products page", () => {
     expect(screen.getByText("1 product")).toBeInTheDocument();
   });
 
-  it("keeps product names wrappable and uses container stacking on narrow cards", async () => {
+  it("keeps product names wrappable and omits vars/units badges from cards", async () => {
     mockMatchMedia(390);
     const longName = "Heavyweight Oversized Organic Cotton Pullover Hoodie";
     await createProduct({ name: longName });
@@ -125,31 +125,38 @@ describe("Products page", () => {
     const nameEl = await screen.findByText(longName);
     expect(nameEl).not.toHaveClass("truncate");
     expect(nameEl).toHaveClass("break-words");
-
-    // Card root is a CSS container so vars/units stack below the name when narrow
-    expect(nameEl.closest(".\\@container")).not.toBeNull();
+    expect(screen.queryByText(/\bvars?\b/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\bunits?\b/i)).not.toBeInTheDocument();
   });
 
-  it("stays single-column on iPad widths and uses two columns at desktop xl (1280px+)", async () => {
+  it("uses 1 column on phones, 2 columns on tablets/iPads, and 3 columns on desktop (1280px+)", async () => {
     await createProduct({ name: "Alpha Jacket" });
     await createProduct({ name: "Beta Shirt" });
+    await createProduct({ name: "Gamma Pants" });
+
+    mockMatchMedia(390);
+    const { container: phone, unmount: unmountPhone } = render(<Products />);
+    await screen.findByText("Alpha Jacket");
+    expect(phone.querySelector(".grid-cols-2")).toBeNull();
+    expect(phone.querySelector(".grid-cols-3")).toBeNull();
+    unmountPhone();
 
     mockMatchMedia(768);
-    const { container, unmount } = render(<Products />);
+    const { container: ipadPortrait, unmount: unmountPortrait } = render(<Products />);
     await screen.findByText("Alpha Jacket");
-    expect(container.querySelector(".grid-cols-2")).toBeNull();
-    unmount();
+    expect(ipadPortrait.querySelector(".grid-cols-2")).not.toBeNull();
+    unmountPortrait();
 
     mockMatchMedia(1024);
     const { container: ipadLandscape, unmount: unmountLandscape } = render(<Products />);
     await screen.findByText("Alpha Jacket");
-    expect(ipadLandscape.querySelector(".grid-cols-2")).toBeNull();
+    expect(ipadLandscape.querySelector(".grid-cols-2")).not.toBeNull();
     unmountLandscape();
 
     mockMatchMedia(1280);
     const { container: desktop } = render(<Products />);
     await screen.findByText("Alpha Jacket");
-    expect(desktop.querySelector(".grid-cols-2")).not.toBeNull();
+    expect(desktop.querySelector(".grid-cols-3")).not.toBeNull();
   });
 
   it("phases out a product into the Phased out view and restores it back to active", async () => {
