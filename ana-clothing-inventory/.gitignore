@@ -7,19 +7,32 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies & build artifacts
 node_modules
 dist
 dist-ssr
+.vite
+*.tsbuildinfo
 *.local
-.env
-.env.local
-.env.*.local
 
-# Editor directories and files
+# Environment & secrets (keep .env.example template only)
+.env
+.env.*
+!.env.example
+
+# Test & Playwright artifacts
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+coverage/
+
+# Editor & OS files
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj

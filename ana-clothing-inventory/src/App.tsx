@@ -18,11 +18,6 @@ import Adjustments from "./pages/Adjustments";
 import Ledger from "./pages/Ledger";
 import PWAInstallPrompt from "./ui/components/PWAInstallPrompt";
 
-// Only import SystemTest in development — excluded from production bundle entirely
-const SystemTest = import.meta.env.DEV
-  ? (await import("./dev/SystemTest")).default
-  : null;
-
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(isAuthEnabled());
@@ -69,10 +64,6 @@ export default function App() {
           <Route path="/analytics" element={<Analytics />} />
           <Route path="/reports" element={<Reports />} />
           <Route path="/history" element={<History />} />
-          {/* /system-test is only registered in development mode */}
-          {import.meta.env.DEV && SystemTest && (
-            <Route path="/system-test" element={<SystemTest />} />
-          )}
         </Routes>
       </AppShell>
       <PWAInstallPrompt />

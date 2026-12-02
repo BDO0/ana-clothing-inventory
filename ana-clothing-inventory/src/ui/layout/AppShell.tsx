@@ -21,7 +21,6 @@ const pageTitles: Record<string, string> = {
   "/analytics": "Analytics",
   "/reports": "Reports",
   "/history": "History",
-  "/system-test": "System test",
 }
 
 export default function AppShell({ children }: AppShellProps) {
